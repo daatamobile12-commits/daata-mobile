@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://arifmolla123.github.io/Daata-mobile-/sitemap.xml
