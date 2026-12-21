@@ -12,6 +12,7 @@ import {
 // Replace this with your hosted APK link (GitHub Releases / Google Drive / Firebase Hosting)
 const APK_DOWNLOAD_URL = "";
 const WHATSAPP_PHONE = "923066640005";
+const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 const DELIVERY_FEE_PKR = 200;
 const PAYMENT_ACCOUNT_NUMBER = "03066640003";
 const PAYMENT_ACCOUNT_NAME = "Qamarurhman";
@@ -25,6 +26,9 @@ const PAYMENT_PACKAGES = {
   EASYPAISA: "pk.com.telenor.phoenix",
   JAZZCASH: "com.techlogix.mobilinkcustomer",
 };
+const CART_STORAGE_KEY = "daata_cart_v1";
+const ORDERS_STORAGE_KEY = "daata_my_orders_v1";
+const CUSTOMER_STORAGE_KEY = "daata_saved_customer_v1";
 
 // Same Firebase project & named Firestore database as the DAATA MOBILE Android app
 const firebaseConfig = {
@@ -94,26 +98,56 @@ function buildWhatsAppProductUrl(product) {
   return `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(msg)}`;
 }
 
-function buildWhatsAppOrderUrl(orderId, orderData) {
+function buildGmailProductUrl(product) {
+  const subject = `Inquiry: ${product.name} (${formatPkr(product.pricePkr)})`;
+  const body = `Assalam o Alaikum Hussnain Lone,\n\nI want to inquire about "${product.name}" (${formatPkr(product.pricePkr)}) from the DAATA MOBILE website.\n`;
+  return `mailto:${OWNER_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function buildOrderMessageLines(orderId, orderData, customerEmail) {
   const shortId = String(orderId || "").slice(0, 6).toUpperCase();
-  const item = orderData.items[0];
   const payLabel = PAYMENT_LABELS[orderData.paymentMethod] || orderData.paymentMethod;
+  const itemLines = orderData.items.map((it) => `• ${it.quantity}x ${it.productName} (${formatPkr(it.unitPricePkr)})`);
   const lines = [
     `Assalam o Alaikum Hussnain Lone! New Website Order #${shortId}`,
-    `Item: ${item.quantity}x ${item.productName}`,
+    ...itemLines,
     `Total: ${formatPkr(orderData.totalPkr)} (incl. Rs. ${DELIVERY_FEE_PKR} delivery)`,
     `Payment: ${payLabel}`,
   ];
-  if (orderData.transactionId) {
-    lines.push(`TID: ${orderData.transactionId}`);
-  }
+  if (orderData.transactionId) lines.push(`TID: ${orderData.transactionId}`);
   lines.push(`Customer: ${orderData.customerName}`);
   lines.push(`Phone: ${orderData.customerPhone}`);
+  if (customerEmail) lines.push(`Email: ${customerEmail}`);
   lines.push(`Address: ${orderData.deliveryAddress}`);
-  if (orderData.customerNote) {
-    lines.push(`Note: ${orderData.customerNote}`);
+  if (orderData.customerNote) lines.push(`Note: ${orderData.customerNote}`);
+  return lines;
+}
+
+function readStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
   }
-  return `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full or unavailable
+  }
+}
+
+let toastTimer = null;
+const toastBanner = document.getElementById("toastBanner");
+function showToast(text) {
+  if (!toastBanner) return;
+  toastBanner.textContent = text;
+  toastBanner.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastBanner.classList.add("hidden"), 2600);
 }
 
 let db = null;
@@ -122,9 +156,16 @@ let selectedCategory = "ALL";
 let searchTerm = "";
 let sortMode = "featured";
 let activeProduct = null;
-let orderQty = 1;
+let checkoutMode = "DIRECT"; // "DIRECT" | "CART"
+let directOrderItem = null; // { productId, name, unitPricePkr, quantity, maxStock, image }
+let currentStep = 1;
 let selectedPaymentMethod = "CASH_ON_DELIVERY";
+let cartItems = readStorage(CART_STORAGE_KEY, []);
+if (!Array.isArray(cartItems)) cartItems = [];
+let savedOrders = readStorage(ORDERS_STORAGE_KEY, []);
+if (!Array.isArray(savedOrders)) savedOrders = [];
 
+// Catalog elements
 const gridEl = document.getElementById("productGrid");
 const statusEl = document.getElementById("catalogStatus");
 const countEl = document.getElementById("liveProductCount");
@@ -132,15 +173,35 @@ const emptyEl = document.getElementById("emptyState");
 const emptyMsgEl = document.getElementById("emptyMessage");
 const catBarEl = document.getElementById("categoryBar");
 const searchInput = document.getElementById("searchInput");
+const searchClearBtn = document.getElementById("searchClearBtn");
 const sortSelect = document.getElementById("sortSelect");
 const clearFiltersBtn = document.getElementById("clearFiltersBtn");
 
+// Top payment card controls
 const copyPaymentBtn = document.getElementById("copyPaymentBtn");
-const copyWalletModalBtn = document.getElementById("copyWalletModalBtn");
 const openEasyPaisaCardBtn = document.getElementById("openEasyPaisaCardBtn");
 const openJazzCashCardBtn = document.getElementById("openJazzCashCardBtn");
-const openWalletAppBtn = document.getElementById("openWalletAppBtn");
 
+// Header Cart & 3-Dot Overflow Menu controls
+const cartHeaderBtn = document.getElementById("cartHeaderBtn");
+const cartBadgeCount = document.getElementById("cartBadgeCount");
+const floatingCartBar = document.getElementById("floatingCartBar");
+const fcbCount = document.getElementById("fcbCount");
+const fcbItemsLabel = document.getElementById("fcbItemsLabel");
+const fcbTotalLabel = document.getElementById("fcbTotalLabel");
+
+const moreMenuBtn = document.getElementById("moreMenuBtn");
+const moreMenuDropdown = document.getElementById("moreMenuDropdown");
+const menuCartBtn = document.getElementById("menuCartBtn");
+const menuCartBadge = document.getElementById("menuCartBadge");
+const menuOrdersBtn = document.getElementById("menuOrdersBtn");
+const menuOrdersBadge = document.getElementById("menuOrdersBadge");
+const menuEasyPaisaBtn = document.getElementById("menuEasyPaisaBtn");
+const menuJazzCashBtn = document.getElementById("menuJazzCashBtn");
+const menuCopyPayBtn = document.getElementById("menuCopyPayBtn");
+const menuShareBtn = document.getElementById("menuShareBtn");
+
+// Product Detail Modal
 const modalEl = document.getElementById("productModal");
 const modalImg = document.getElementById("modalImage");
 const modalCat = document.getElementById("modalCategory");
@@ -149,35 +210,84 @@ const modalStock = document.getElementById("modalStock");
 const modalTitle = document.getElementById("modalTitle");
 const modalPrice = document.getElementById("modalPrice");
 const modalDesc = document.getElementById("modalDesc");
+const modalAddToCartBtn = document.getElementById("modalAddToCartBtn");
 const modalOrderNowBtn = document.getElementById("modalOrderNowBtn");
 const modalWaBtn = document.getElementById("modalWhatsAppBtn");
+const modalGmailBtn = document.getElementById("modalGmailBtn");
 const closeModalBtn = document.getElementById("closeModalBtn");
 
+// 3-Step Checkout Modal
 const orderModalEl = document.getElementById("orderModal");
+const orderModalTitle = document.getElementById("orderModalTitle");
 const closeOrderModalBtn = document.getElementById("closeOrderModalBtn");
-const orderForm = document.getElementById("orderForm");
-const orderProductName = document.getElementById("orderProductName");
-const orderUnitPrice = document.getElementById("orderUnitPrice");
-const qtyMinusBtn = document.getElementById("qtyMinusBtn");
-const qtyPlusBtn = document.getElementById("qtyPlusBtn");
-const orderQtyValue = document.getElementById("orderQtyValue");
-const orderSubtotal = document.getElementById("orderSubtotal");
-const orderGrandTotal = document.getElementById("orderGrandTotal");
+const checkoutStepper = document.getElementById("checkoutStepper");
+const stepPanels = {
+  1: document.getElementById("stepPanel1"),
+  2: document.getElementById("stepPanel2"),
+  3: document.getElementById("stepPanel3"),
+};
+const orderSuccessView = document.getElementById("orderSuccessView");
+
+// Step 1 fields
+const savedAddrBanner = document.getElementById("savedAddrBanner");
+const clearSavedAddrBtn = document.getElementById("clearSavedAddrBtn");
 const custName = document.getElementById("custName");
 const custPhone = document.getElementById("custPhone");
+const custEmail = document.getElementById("custEmail");
 const custAddress = document.getElementById("custAddress");
-const custTid = document.getElementById("custTid");
 const custNote = document.getElementById("custNote");
 const gpsFillBtn = document.getElementById("gpsFillBtn");
-const walletPayBox = document.getElementById("walletPayBox");
-const walletMethodTitle = document.getElementById("walletMethodTitle");
+const step1Error = document.getElementById("step1Error");
+const toStep2Btn = document.getElementById("toStep2Btn");
+
+// Step 2 summary
+const summaryCustomerName = document.getElementById("summaryCustomerName");
+const summaryCustomerContact = document.getElementById("summaryCustomerContact");
+const summaryCustomerAddress = document.getElementById("summaryCustomerAddress");
+const changeAddressBtn = document.getElementById("changeAddressBtn");
+const checkoutItemsList = document.getElementById("checkoutItemsList");
+const orderPriceCountLabel = document.getElementById("orderPriceCountLabel");
+const orderSubtotal = document.getElementById("orderSubtotal");
+const orderGrandTotal = document.getElementById("orderGrandTotal");
+const backToStep1Btn = document.getElementById("backToStep1Btn");
+const toStep3Btn = document.getElementById("toStep3Btn");
+
+// Step 3 payment
+const paymentGrandTotal = document.getElementById("paymentGrandTotal");
+const backToStep2TopBtn = document.getElementById("backToStep2TopBtn");
+const backToStep2Btn = document.getElementById("backToStep2Btn");
+const codAmountText = document.getElementById("codAmountText");
+const tidFieldWrap = document.getElementById("tidFieldWrap");
+const custTid = document.getElementById("custTid");
 const orderError = document.getElementById("orderError");
 const submitOrderBtn = document.getElementById("submitOrderBtn");
 
-const orderSuccessView = document.getElementById("orderSuccessView");
+// Success
 const successOrderMeta = document.getElementById("successOrderMeta");
 const successWhatsAppBtn = document.getElementById("successWhatsAppBtn");
+const successGmailBtn = document.getElementById("successGmailBtn");
 const successDoneBtn = document.getElementById("successDoneBtn");
+
+// Cart Modal
+const cartModalEl = document.getElementById("cartModal");
+const closeCartModalBtn = document.getElementById("closeCartModalBtn");
+const cartEmptyState = document.getElementById("cartEmptyState");
+const cartFilledState = document.getElementById("cartFilledState");
+const cartBrowseBtn = document.getElementById("cartBrowseBtn");
+const cartSummaryCount = document.getElementById("cartSummaryCount");
+const clearCartBtn = document.getElementById("clearCartBtn");
+const cartItemsContainer = document.getElementById("cartItemsContainer");
+const cartSubtotalLabel = document.getElementById("cartSubtotalLabel");
+const cartSubtotalVal = document.getElementById("cartSubtotalVal");
+const cartGrandTotalVal = document.getElementById("cartGrandTotalVal");
+const cartCheckoutBtn = document.getElementById("cartCheckoutBtn");
+
+// My Orders Modal
+const myOrdersModalEl = document.getElementById("myOrdersModal");
+const closeMyOrdersBtn = document.getElementById("closeMyOrdersBtn");
+const myOrdersEmpty = document.getElementById("myOrdersEmpty");
+const myOrdersList = document.getElementById("myOrdersList");
+const ordersBrowseBtn = document.getElementById("ordersBrowseBtn");
 
 if (APK_DOWNLOAD_URL) {
   const link = document.getElementById("apkDownloadLink");
@@ -191,6 +301,7 @@ function wireCopyButton(buttonEl, defaultLabel) {
     try {
       await navigator.clipboard.writeText(PAYMENT_ACCOUNT_NUMBER);
       buttonEl.textContent = "Copied ✓";
+      showToast(`Copied ${PAYMENT_ACCOUNT_NUMBER} (${PAYMENT_ACCOUNT_NAME})`);
     } catch {
       buttonEl.textContent = PAYMENT_ACCOUNT_NUMBER;
     }
@@ -206,10 +317,11 @@ async function openPaymentApp(methodKey, triggerBtn, fallbackLabel) {
   try {
     await navigator.clipboard.writeText(PAYMENT_ACCOUNT_NUMBER);
   } catch {
-    // Clipboard unavailable; number remains visible on screen
+    // Clipboard unavailable; number remains visible
   }
+  showToast(`${PAYMENT_ACCOUNT_NUMBER} copied! Opening ${PAYMENT_LABELS[methodKey]}...`);
   if (triggerBtn) {
-    triggerBtn.textContent = `${PAYMENT_ACCOUNT_NUMBER} copied! Opening...`;
+    triggerBtn.textContent = "Copied ✓ Opening...";
     setTimeout(() => {
       triggerBtn.textContent = fallbackLabel;
     }, 2800);
@@ -225,23 +337,773 @@ async function openPaymentApp(methodKey, triggerBtn, fallbackLabel) {
 }
 
 wireCopyButton(copyPaymentBtn, "Copy Number");
-wireCopyButton(copyWalletModalBtn, "Copy");
+document.querySelectorAll(".copy-wallet-btn").forEach((btn) => wireCopyButton(btn, "Copy"));
 if (openEasyPaisaCardBtn) {
-  openEasyPaisaCardBtn.addEventListener("click", () => {
-    openPaymentApp("EASYPAISA", openEasyPaisaCardBtn, "↗ Open EasyPaisa");
-  });
+  openEasyPaisaCardBtn.addEventListener("click", () => openPaymentApp("EASYPAISA", openEasyPaisaCardBtn, "↗ Open EasyPaisa"));
 }
 if (openJazzCashCardBtn) {
-  openJazzCashCardBtn.addEventListener("click", () => {
-    openPaymentApp("JAZZCASH", openJazzCashCardBtn, "↗ Open JazzCash");
+  openJazzCashCardBtn.addEventListener("click", () => openPaymentApp("JAZZCASH", openJazzCashCardBtn, "↗ Open JazzCash"));
+}
+document.querySelectorAll(".open-wallet-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const method = btn.dataset.method || "EASYPAISA";
+    openPaymentApp(method, btn, `↗ Copy & Open ${PAYMENT_LABELS[method]} App`);
+  });
+});
+
+// 3-Dot Overflow Menu behavior
+function setMoreMenuOpen(open) {
+  if (!moreMenuBtn || !moreMenuDropdown) return;
+  moreMenuDropdown.classList.toggle("hidden", !open);
+  moreMenuBtn.setAttribute("aria-expanded", String(open));
+}
+
+if (moreMenuBtn && moreMenuDropdown) {
+  moreMenuBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isHidden = moreMenuDropdown.classList.contains("hidden");
+    setMoreMenuOpen(isHidden);
+  });
+
+  moreMenuDropdown.querySelectorAll("a.menu-item").forEach((link) => {
+    link.addEventListener("click", () => setMoreMenuOpen(false));
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!moreMenuDropdown.classList.contains("hidden")) {
+      if (!moreMenuDropdown.contains(e.target) && !moreMenuBtn.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      setMoreMenuOpen(false);
+      modalEl.classList.add("hidden");
+      orderModalEl.classList.add("hidden");
+      cartModalEl.classList.add("hidden");
+      myOrdersModalEl.classList.add("hidden");
+    }
   });
 }
-if (openWalletAppBtn) {
-  openWalletAppBtn.addEventListener("click", () => {
-    const label = `↗ Copy & Open ${PAYMENT_LABELS[selectedPaymentMethod] || "Payment"} App`;
-    openPaymentApp(selectedPaymentMethod, openWalletAppBtn, label);
+
+if (menuCartBtn) {
+  menuCartBtn.addEventListener("click", () => {
+    setMoreMenuOpen(false);
+    openCartModal();
   });
 }
+if (menuOrdersBtn) {
+  menuOrdersBtn.addEventListener("click", () => {
+    setMoreMenuOpen(false);
+    openMyOrdersModal();
+  });
+}
+if (menuEasyPaisaBtn) {
+  menuEasyPaisaBtn.addEventListener("click", () => {
+    setMoreMenuOpen(false);
+    openPaymentApp("EASYPAISA", null, "Open EasyPaisa");
+  });
+}
+if (menuJazzCashBtn) {
+  menuJazzCashBtn.addEventListener("click", () => {
+    setMoreMenuOpen(false);
+    openPaymentApp("JAZZCASH", null, "Open JazzCash");
+  });
+}
+if (menuCopyPayBtn) {
+  menuCopyPayBtn.addEventListener("click", async () => {
+    setMoreMenuOpen(false);
+    try {
+      await navigator.clipboard.writeText(PAYMENT_ACCOUNT_NUMBER);
+      showToast(`Copied ${PAYMENT_ACCOUNT_NUMBER} (${PAYMENT_ACCOUNT_NAME})`);
+    } catch {
+      showToast(`Number: ${PAYMENT_ACCOUNT_NUMBER} (${PAYMENT_ACCOUNT_NAME})`);
+    }
+  });
+}
+if (menuShareBtn) {
+  menuShareBtn.addEventListener("click", async () => {
+    setMoreMenuOpen(false);
+    const shareUrl = window.location.href.split("#")[0];
+    const shareData = {
+      title: "DAATA MOBILE — Mobile accessories, Wholesale rate",
+      text: "Order wholesale mobile accessories live from DAATA MOBILE (Worldwide delivery).",
+      url: shareUrl,
+    };
+    if (navigator.share) {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch {
+        // User cancelled or share unsupported; fallback to copy
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("Website link copied! Ready to share.");
+    } catch {
+      showToast(shareUrl);
+    }
+  });
+}
+
+// ===== Saved Customer Autofill =====
+function loadSavedCustomer() {
+  const saved = readStorage(CUSTOMER_STORAGE_KEY, null);
+  if (!saved) {
+    savedAddrBanner.classList.add("hidden");
+    return;
+  }
+  if (!custName.value && saved.name) custName.value = saved.name;
+  if (!custPhone.value && saved.phone) custPhone.value = saved.phone;
+  if (!custEmail.value && saved.email) custEmail.value = saved.email;
+  if (!custAddress.value && saved.address) custAddress.value = saved.address;
+  const hasAny = Boolean(saved.name || saved.phone || saved.address);
+  savedAddrBanner.classList.toggle("hidden", !hasAny);
+}
+clearSavedAddrBtn.addEventListener("click", () => {
+  try { localStorage.removeItem(CUSTOMER_STORAGE_KEY); } catch {}
+  custName.value = "";
+  custPhone.value = "";
+  custEmail.value = "";
+  custAddress.value = "";
+  savedAddrBanner.classList.add("hidden");
+  showToast("Saved address cleared.");
+});
+
+// ===== Shopping Cart Management =====
+function getCartCount() {
+  return cartItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+}
+function getCartSubtotal() {
+  return cartItems.reduce((sum, item) => sum + Math.round(Number(item.unitPricePkr || 0)) * Number(item.quantity || 0), 0);
+}
+function saveCart() {
+  writeStorage(CART_STORAGE_KEY, cartItems);
+  syncCartBadges();
+}
+function bumpBadge(el) {
+  if (!el) return;
+  el.classList.remove("badge-bump");
+  void el.offsetWidth;
+  el.classList.add("badge-bump");
+}
+function syncCartBadges() {
+  const totalQty = getCartCount();
+  cartBadgeCount.textContent = String(totalQty);
+  cartBadgeCount.classList.toggle("hidden", totalQty === 0);
+  menuCartBadge.textContent = String(totalQty);
+  menuCartBadge.classList.toggle("hidden", totalQty === 0);
+
+  floatingCartBar.classList.toggle("hidden", totalQty === 0);
+  fcbCount.textContent = String(totalQty);
+  fcbItemsLabel.textContent = `${totalQty} ${totalQty === 1 ? "item" : "items"} in cart`;
+  fcbTotalLabel.textContent = formatPkr(getCartSubtotal() + DELIVERY_FEE_PKR) + " incl. delivery";
+}
+function syncOrdersBadge() {
+  const n = savedOrders.length;
+  menuOrdersBadge.textContent = String(n);
+  menuOrdersBadge.classList.toggle("hidden", n === 0);
+}
+
+function addToCart(product, silent = false) {
+  if (!product || Number(product.stockCount || 0) <= 0) return;
+  const maxStock = Math.min(50, Math.max(1, Number(product.stockCount || 1)));
+  const existing = cartItems.find((item) => item.productId === product.id);
+  if (existing) {
+    if (existing.quantity >= maxStock) {
+      showToast(`Max ${maxStock} available for ${product.name}.`);
+      return;
+    }
+    existing.quantity += 1;
+    existing.maxStock = maxStock;
+    existing.unitPricePkr = Math.round(Number(product.pricePkr || 0));
+  } else {
+    if (cartItems.length >= 30) {
+      showToast("Cart limit is 30 items per order.");
+      return;
+    }
+    cartItems.push({
+      productId: String(product.id),
+      name: String(product.name || "Item"),
+      unitPricePkr: Math.round(Number(product.pricePkr || 0)),
+      quantity: 1,
+      maxStock,
+      image: safeImageSrc(product),
+    });
+  }
+  saveCart();
+  bumpBadge(cartBadgeCount);
+  if (!silent) showToast(`Added "${product.name}" to cart!`);
+}
+
+function createItemRowElement(item, onMinus, onPlus, onRemove) {
+  const row = document.createElement("div");
+  row.className = "order-summary-box";
+
+  const img = document.createElement("img");
+  img.className = "order-thumb";
+  img.src = item.image || "fallback-accessory.jpg";
+  img.alt = item.name || "Product";
+  img.onerror = () => { img.src = "fallback-accessory.jpg"; };
+
+  const meta = document.createElement("div");
+  meta.className = "order-prod-meta";
+
+  const nameEl = document.createElement("strong");
+  nameEl.textContent = item.name;
+
+  const unitEl = document.createElement("div");
+  unitEl.className = "muted small";
+  unitEl.textContent = `${formatPkr(item.unitPricePkr)} each • Sub: ${formatPkr(item.unitPricePkr * item.quantity)}`;
+
+  const actionRow = document.createElement("div");
+  actionRow.className = "item-row-actions";
+
+  const stepper = document.createElement("div");
+  stepper.className = "qty-stepper";
+
+  const minusBtn = document.createElement("button");
+  minusBtn.type = "button";
+  minusBtn.className = "qty-btn";
+  minusBtn.textContent = "−";
+  minusBtn.setAttribute("aria-label", `Decrease quantity for ${item.name}`);
+  minusBtn.addEventListener("click", onMinus);
+
+  const qtySpan = document.createElement("span");
+  qtySpan.textContent = String(item.quantity);
+
+  const plusBtn = document.createElement("button");
+  plusBtn.type = "button";
+  plusBtn.className = "qty-btn";
+  plusBtn.textContent = "+";
+  plusBtn.setAttribute("aria-label", `Increase quantity for ${item.name}`);
+  plusBtn.addEventListener("click", onPlus);
+
+  stepper.append(minusBtn, qtySpan, plusBtn);
+  actionRow.appendChild(stepper);
+
+  if (onRemove) {
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "item-remove-btn";
+    rmBtn.textContent = "🗑";
+    rmBtn.setAttribute("aria-label", `Remove ${item.name}`);
+    rmBtn.addEventListener("click", onRemove);
+    actionRow.appendChild(rmBtn);
+  }
+
+  meta.append(nameEl, unitEl, actionRow);
+  row.append(img, meta);
+  return row;
+}
+
+function renderCartModal() {
+  const isEmpty = cartItems.length === 0;
+  cartEmptyState.classList.toggle("hidden", !isEmpty);
+  cartFilledState.classList.toggle("hidden", isEmpty);
+  if (isEmpty) return;
+
+  const totalQty = getCartCount();
+  const sub = getCartSubtotal();
+  cartSummaryCount.textContent = `${totalQty} ${totalQty === 1 ? "item" : "items"} in cart`;
+  cartSubtotalLabel.textContent = `Items (${totalQty})`;
+  cartSubtotalVal.textContent = formatPkr(sub);
+  cartGrandTotalVal.textContent = formatPkr(sub + DELIVERY_FEE_PKR);
+
+  cartItemsContainer.replaceChildren();
+  cartItems.forEach((item, idx) => {
+    const el = createItemRowElement(
+      item,
+      () => {
+        if (item.quantity > 1) {
+          item.quantity -= 1;
+        } else {
+          cartItems.splice(idx, 1);
+        }
+        saveCart();
+        renderCartModal();
+      },
+      () => {
+        if (item.quantity < (item.maxStock || 50)) {
+          item.quantity += 1;
+          saveCart();
+          renderCartModal();
+        } else {
+          showToast(`Max ${item.maxStock || 50} available.`);
+        }
+      },
+      () => {
+        cartItems.splice(idx, 1);
+        saveCart();
+        renderCartModal();
+      },
+    );
+    cartItemsContainer.appendChild(el);
+  });
+}
+
+function openCartModal() {
+  renderCartModal();
+  modalEl.classList.add("hidden");
+  myOrdersModalEl.classList.add("hidden");
+  orderModalEl.classList.add("hidden");
+  cartModalEl.classList.remove("hidden");
+}
+
+cartHeaderBtn.addEventListener("click", openCartModal);
+floatingCartBar.addEventListener("click", openCartModal);
+closeCartModalBtn.addEventListener("click", () => cartModalEl.classList.add("hidden"));
+cartModalEl.addEventListener("click", (e) => {
+  if (e.target === cartModalEl) cartModalEl.classList.add("hidden");
+});
+cartBrowseBtn.addEventListener("click", () => {
+  cartModalEl.classList.add("hidden");
+  document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+});
+clearCartBtn.addEventListener("click", () => {
+  cartItems = [];
+  saveCart();
+  renderCartModal();
+  showToast("Cart cleared.");
+});
+cartCheckoutBtn.addEventListener("click", () => {
+  if (cartItems.length === 0) return;
+  cartModalEl.classList.add("hidden");
+  openCheckoutModal("CART");
+});
+
+// ===== My Orders Local History =====
+function renderMyOrdersModal() {
+  const isEmpty = savedOrders.length === 0;
+  myOrdersEmpty.classList.toggle("hidden", !isEmpty);
+  myOrdersList.classList.toggle("hidden", isEmpty);
+  if (isEmpty) return;
+
+  myOrdersList.replaceChildren();
+  savedOrders.forEach((ord) => {
+    const card = document.createElement("div");
+    card.className = "history-card";
+
+    const head = document.createElement("div");
+    head.className = "history-head";
+    const idEl = document.createElement("span");
+    idEl.className = "history-id";
+    idEl.textContent = `Order #${ord.shortId}`;
+    const stEl = document.createElement("span");
+    stEl.className = "history-status";
+    stEl.textContent = "Sent to Owner";
+    head.append(idEl, stEl);
+
+    const itemsText = document.createElement("div");
+    itemsText.className = "history-items";
+    itemsText.textContent = ord.itemsSummary;
+
+    const meta = document.createElement("div");
+    meta.className = "history-meta";
+    meta.textContent = `${ord.dateText} • ${formatPkr(ord.totalPkr)} • ${ord.paymentLabel}${ord.tid ? ` • TID: ${ord.tid}` : ""}`;
+
+    const actions = document.createElement("div");
+    actions.className = "history-actions";
+
+    const waBtn = document.createElement("a");
+    waBtn.className = "btn btn-emerald btn-sm";
+    waBtn.href = ord.waUrl;
+    waBtn.target = "_blank";
+    waBtn.rel = "noopener noreferrer";
+    waBtn.textContent = "💬 WhatsApp";
+
+    const gmBtn = document.createElement("a");
+    gmBtn.className = "btn btn-gmail btn-sm";
+    gmBtn.href = ord.gmailUrl;
+    gmBtn.textContent = "✉ Gmail";
+
+    actions.append(waBtn, gmBtn);
+    card.append(head, itemsText, meta, actions);
+    myOrdersList.appendChild(card);
+  });
+}
+
+function openMyOrdersModal() {
+  renderMyOrdersModal();
+  modalEl.classList.add("hidden");
+  cartModalEl.classList.add("hidden");
+  orderModalEl.classList.add("hidden");
+  myOrdersModalEl.classList.remove("hidden");
+}
+
+closeMyOrdersBtn.addEventListener("click", () => myOrdersModalEl.classList.add("hidden"));
+myOrdersModalEl.addEventListener("click", (e) => {
+  if (e.target === myOrdersModalEl) myOrdersModalEl.classList.add("hidden");
+});
+ordersBrowseBtn.addEventListener("click", () => {
+  myOrdersModalEl.classList.add("hidden");
+  document.getElementById("products")?.scrollIntoView({ behavior: "smooth" });
+});
+
+// ===== Unified Checkout Helpers (Single Buy Now OR Multi-Item Cart) =====
+function getActiveCheckoutItems() {
+  if (checkoutMode === "CART") return cartItems;
+  return directOrderItem ? [directOrderItem] : [];
+}
+
+function getCheckoutTotals() {
+  const items = getActiveCheckoutItems();
+  const totalQty = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+  const sub = items.reduce((sum, it) => sum + Math.round(Number(it.unitPricePkr || 0)) * Number(it.quantity || 0), 0);
+  const grand = sub + DELIVERY_FEE_PKR;
+  return { items, totalQty, sub, grand };
+}
+
+function renderCheckoutItems() {
+  const items = getActiveCheckoutItems();
+  checkoutItemsList.replaceChildren();
+  items.forEach((item, idx) => {
+    const row = createItemRowElement(
+      item,
+      () => {
+        if (item.quantity > 1) {
+          item.quantity -= 1;
+          if (checkoutMode === "CART") saveCart();
+        } else if (checkoutMode === "CART" && cartItems.length > 1) {
+          cartItems.splice(idx, 1);
+          saveCart();
+        }
+        renderCheckoutItems();
+        updateOrderTotals();
+      },
+      () => {
+        if (item.quantity < (item.maxStock || 50)) {
+          item.quantity += 1;
+          if (checkoutMode === "CART") saveCart();
+          renderCheckoutItems();
+          updateOrderTotals();
+        } else {
+          showToast(`Max ${item.maxStock || 50} available.`);
+        }
+      },
+      checkoutMode === "CART" && cartItems.length > 1
+        ? () => {
+            cartItems.splice(idx, 1);
+            saveCart();
+            renderCheckoutItems();
+            updateOrderTotals();
+          }
+        : null,
+    );
+    checkoutItemsList.appendChild(row);
+  });
+}
+
+function updateOrderTotals() {
+  const { totalQty, sub, grand } = getCheckoutTotals();
+  orderPriceCountLabel.textContent = `Price (${totalQty} ${totalQty === 1 ? "item" : "items"})`;
+  orderSubtotal.textContent = formatPkr(sub);
+  orderGrandTotal.textContent = formatPkr(grand);
+  paymentGrandTotal.textContent = formatPkr(grand);
+  codAmountText.textContent = formatPkr(grand);
+  document.querySelectorAll(".wallet-amt-text").forEach((el) => {
+    el.textContent = formatPkr(grand);
+  });
+  submitOrderBtn.textContent =
+    selectedPaymentMethod === "CASH_ON_DELIVERY"
+      ? `Place Order • ${formatPkr(grand)}`
+      : `Confirm Order • ${formatPkr(grand)}`;
+}
+
+function selectPaymentMethod(method) {
+  selectedPaymentMethod = method;
+  document.querySelectorAll(".pay-radio-card").forEach((card) => {
+    const isAct = card.dataset.method === method;
+    card.classList.toggle("active", isAct);
+    const head = card.querySelector(".pay-radio-head");
+    if (head) head.setAttribute("aria-pressed", String(isAct));
+    const detail = card.querySelector(".pay-radio-detail");
+    if (detail) detail.classList.toggle("hidden", !isAct);
+  });
+  tidFieldWrap.classList.toggle("hidden", method === "CASH_ON_DELIVERY");
+  updateOrderTotals();
+  if (method !== "CASH_ON_DELIVERY") {
+    navigator.clipboard?.writeText(PAYMENT_ACCOUNT_NUMBER)
+      .then(() => showToast(`${PAYMENT_LABELS[method]} number copied!`))
+      .catch(() => {});
+  }
+}
+
+document.querySelectorAll(".pay-radio-head").forEach((head) => {
+  head.addEventListener("click", () => selectPaymentMethod(head.dataset.method || "CASH_ON_DELIVERY"));
+});
+
+function validateStep1() {
+  step1Error.classList.add("hidden");
+  const name = custName.value.trim();
+  const phone = custPhone.value.trim();
+  const email = custEmail.value.trim();
+  const address = custAddress.value.trim();
+  if (name.length < 2) {
+    step1Error.textContent = "Please enter your full name (at least 2 characters).";
+    step1Error.classList.remove("hidden");
+    return false;
+  }
+  if (!/^[0-9+\-\s]{7,25}$/.test(phone)) {
+    step1Error.textContent = "Please enter a valid mobile/WhatsApp number (digits and optional +).";
+    step1Error.classList.remove("hidden");
+    return false;
+  }
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    step1Error.textContent = "Please enter a valid email address or leave it blank.";
+    step1Error.classList.remove("hidden");
+    return false;
+  }
+  if (address.length < 5) {
+    step1Error.textContent = "Please enter your full delivery address, city & country.";
+    step1Error.classList.remove("hidden");
+    return false;
+  }
+  return true;
+}
+
+function goToStep(step) {
+  currentStep = step;
+  const titles = {
+    1: "Delivery Address",
+    2: "Order Summary",
+    3: "Payment Options",
+  };
+  orderModalTitle.textContent = titles[step] || "Checkout";
+  checkoutStepper.classList.remove("hidden");
+  orderSuccessView.classList.add("hidden");
+  [1, 2, 3].forEach((s) => {
+    stepPanels[s].classList.toggle("hidden", s !== step);
+    const btn = checkoutStepper.querySelector(`.step-item[data-step="${s}"]`);
+    const circle = document.getElementById(`stepCircle${s}`);
+    if (btn && circle) {
+      btn.classList.toggle("active", s === step);
+      btn.classList.toggle("done", s < step);
+      circle.textContent = s < step ? "✓" : String(s);
+    }
+  });
+  document.getElementById("stepLine1").classList.toggle("done", step > 1);
+  document.getElementById("stepLine2").classList.toggle("done", step > 2);
+
+  if (step === 2) {
+    summaryCustomerName.textContent = custName.value.trim();
+    const contacts = [custPhone.value.trim(), custEmail.value.trim()].filter(Boolean).join(" • ");
+    summaryCustomerContact.textContent = contacts;
+    summaryCustomerAddress.textContent = custAddress.value.trim();
+    renderCheckoutItems();
+    updateOrderTotals();
+  }
+  if (step === 3) {
+    orderError.classList.add("hidden");
+    updateOrderTotals();
+  }
+  orderModalEl.querySelector(".modal-card")?.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+toStep2Btn.addEventListener("click", () => {
+  if (validateStep1()) {
+    writeStorage(CUSTOMER_STORAGE_KEY, {
+      name: custName.value.trim(),
+      phone: custPhone.value.trim(),
+      email: custEmail.value.trim(),
+      address: custAddress.value.trim(),
+    });
+    goToStep(2);
+  }
+});
+changeAddressBtn.addEventListener("click", () => goToStep(1));
+backToStep1Btn.addEventListener("click", () => goToStep(1));
+toStep3Btn.addEventListener("click", () => goToStep(3));
+backToStep2TopBtn.addEventListener("click", () => goToStep(2));
+backToStep2Btn.addEventListener("click", () => goToStep(2));
+
+checkoutStepper.querySelectorAll(".step-item").forEach((item) => {
+  item.addEventListener("click", () => {
+    const target = Number(item.dataset.step);
+    if (target < currentStep) goToStep(target);
+    else if (target === 2 && currentStep === 1 && validateStep1()) goToStep(2);
+    else if (target === 3 && validateStep1()) goToStep(3);
+  });
+});
+
+function openCheckoutModal(mode, product = null) {
+  checkoutMode = mode;
+  if (mode === "DIRECT") {
+    if (!product || Number(product.stockCount || 0) <= 0) return;
+    directOrderItem = {
+      productId: String(product.id),
+      name: String(product.name || "Product"),
+      unitPricePkr: Math.round(Number(product.pricePkr || 0)),
+      quantity: 1,
+      maxStock: Math.min(50, Math.max(1, Number(product.stockCount || 1))),
+      image: safeImageSrc(product),
+    };
+  }
+  if (getActiveCheckoutItems().length === 0) return;
+  step1Error.classList.add("hidden");
+  orderError.classList.add("hidden");
+  custTid.value = "";
+  loadSavedCustomer();
+  selectPaymentMethod("CASH_ON_DELIVERY");
+  updateOrderTotals();
+  goToStep(1);
+  modalEl.classList.add("hidden");
+  cartModalEl.classList.add("hidden");
+  myOrdersModalEl.classList.add("hidden");
+  orderModalEl.classList.remove("hidden");
+}
+
+modalAddToCartBtn.addEventListener("click", () => {
+  if (activeProduct) {
+    addToCart(activeProduct);
+    modalEl.classList.add("hidden");
+  }
+});
+modalOrderNowBtn.addEventListener("click", () => {
+  if (activeProduct) openCheckoutModal("DIRECT", activeProduct);
+});
+
+gpsFillBtn.addEventListener("click", () => {
+  if (!navigator.geolocation) {
+    gpsFillBtn.textContent = "GPS not supported on this browser";
+    return;
+  }
+  gpsFillBtn.disabled = true;
+  gpsFillBtn.textContent = "Fetching GPS location...";
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const lat = pos.coords.latitude.toFixed(5);
+      const lon = pos.coords.longitude.toFixed(5);
+      let filled = `GPS: ${lat}, ${lon}`;
+      try {
+        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.display_name) filled = String(data.display_name).slice(0, 320);
+        }
+      } catch {
+        // Keep GPS coordinates fallback
+      }
+      custAddress.value = filled;
+      gpsFillBtn.textContent = "📍 Location Added ✓";
+      showToast("GPS location added!");
+      gpsFillBtn.disabled = false;
+    },
+    () => {
+      gpsFillBtn.textContent = "📍 Could not access GPS — type address";
+      gpsFillBtn.disabled = false;
+    },
+    { enableHighAccuracy: true, timeout: 10000 },
+  );
+});
+
+submitOrderBtn.addEventListener("click", async () => {
+  orderError.classList.add("hidden");
+  if (!validateStep1()) {
+    goToStep(1);
+    return;
+  }
+  const checkoutItems = getActiveCheckoutItems();
+  if (!db || checkoutItems.length === 0) {
+    orderError.textContent = "Live store connection unavailable. Please order via WhatsApp or Gmail.";
+    orderError.classList.remove("hidden");
+    return;
+  }
+
+  const name = custName.value.trim();
+  const phone = custPhone.value.trim();
+  const email = custEmail.value.trim();
+  const address = custAddress.value.trim();
+  const tid = selectedPaymentMethod === "CASH_ON_DELIVERY" ? "" : custTid.value.trim();
+  const rawNote = custNote.value.trim();
+  const combinedNote = [email ? `Email: ${email}` : "", rawNote].filter(Boolean).join(" • ").slice(0, 300);
+
+  const firestoreItems = checkoutItems.slice(0, 30).map((it) => ({
+    productId: String(it.productId).slice(0, 128),
+    productName: String(it.name || "Item").slice(0, 140),
+    unitPricePkr: Math.round(Number(it.unitPricePkr || 0)),
+    quantity: Math.min(50, Math.max(1, Math.round(Number(it.quantity || 1)))),
+  }));
+
+  if (firestoreItems.some((it) => it.unitPricePkr <= 0)) {
+    orderError.textContent = "Invalid item price detected. Please refresh and try again.";
+    orderError.classList.remove("hidden");
+    return;
+  }
+
+  const itemsSub = firestoreItems.reduce((s, it) => s + it.unitPricePkr * it.quantity, 0);
+  const totalPkr = itemsSub + DELIVERY_FEE_PKR;
+
+  submitOrderBtn.disabled = true;
+  submitOrderBtn.textContent = "Placing Order...";
+
+  const orderPayload = {
+    customerId: "web_guest",
+    customerName: name.slice(0, 100),
+    customerPhone: phone.slice(0, 25),
+    deliveryAddress: address.slice(0, 350),
+    customerNote: combinedNote,
+    items: firestoreItems,
+    totalPkr,
+    paymentMethod: selectedPaymentMethod,
+    transactionId: tid.slice(0, 80),
+    orderSource: "WEBSITE",
+    status: "PENDING",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const docRef = await addDoc(collection(db, "orders"), orderPayload);
+    const shortId = docRef.id.slice(0, 6).toUpperCase();
+    const msg = buildOrderMessageLines(docRef.id, orderPayload, email).join("\n");
+    const waUrl = `https://wa.me/${WHATSAPP_PHONE}?text=${encodeURIComponent(msg)}`;
+    const gmailUrl = `mailto:${OWNER_EMAIL}?subject=${encodeURIComponent(`New Website Order #${shortId} - ${name}`)}&body=${encodeURIComponent(msg)}`;
+
+    // Remember customer delivery details + save order locally for My Orders
+    writeStorage(CUSTOMER_STORAGE_KEY, { name, phone, email, address });
+    const historyEntry = {
+      shortId,
+      dateText: new Date().toLocaleString("en-PK", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }),
+      itemsSummary: firestoreItems.map((it) => `${it.quantity}x ${it.productName}`).join(", "),
+      totalPkr,
+      paymentLabel: PAYMENT_LABELS[selectedPaymentMethod],
+      tid,
+      waUrl,
+      gmailUrl,
+    };
+    savedOrders = [historyEntry, ...savedOrders].slice(0, 25);
+    writeStorage(ORDERS_STORAGE_KEY, savedOrders);
+    syncOrdersBadge();
+
+    if (checkoutMode === "CART") {
+      cartItems = [];
+      saveCart();
+    }
+
+    successOrderMeta.textContent = `Order #${shortId} • ${formatPkr(totalPkr)} • ${PAYMENT_LABELS[selectedPaymentMethod]}`;
+    successWhatsAppBtn.href = waUrl;
+    successGmailBtn.href = gmailUrl;
+
+    orderModalTitle.textContent = "Order Confirmed";
+    checkoutStepper.classList.add("hidden");
+    [1, 2, 3].forEach((s) => stepPanels[s].classList.add("hidden"));
+    orderSuccessView.classList.remove("hidden");
+    showToast(`Order #${shortId} sent to Owner App!`);
+    custNote.value = "";
+    custTid.value = "";
+  } catch (err) {
+    console.error("Order submit error:", err);
+    orderError.textContent = "Could not submit order right now. Please try again or tap WhatsApp.";
+    orderError.classList.remove("hidden");
+  } finally {
+    submitOrderBtn.disabled = false;
+    updateOrderTotals();
+  }
+});
 
 function renderCategories() {
   catBarEl.replaceChildren();
@@ -261,7 +1123,6 @@ function renderCategories() {
 
 function getStockMeta(stock) {
   if (stock <= 0) return { text: "Out of Stock", cls: "out-stock" };
-  if (stock <= 3) return { text: `Only ${stock} left`, cls: "low-stock" };
   return { text: "In Stock", cls: "in-stock" };
 }
 
@@ -280,203 +1141,13 @@ function openProductModal(product) {
   modalPrice.textContent = formatPkr(product.pricePkr);
   modalDesc.textContent = product.description || "Contact Hussnain Lone for full specs, colors & warranty.";
   modalOrderNowBtn.disabled = stock <= 0;
-  modalOrderNowBtn.textContent = stock <= 0 ? "Out of Stock" : "Order Now (Sends to Owner App)";
+  modalAddToCartBtn.disabled = stock <= 0;
+  modalOrderNowBtn.textContent = stock <= 0 ? "Out of Stock" : "Buy Now";
+  modalAddToCartBtn.textContent = stock <= 0 ? "Unavailable" : "+ Add to Cart";
   modalWaBtn.href = buildWhatsAppProductUrl(product);
+  modalGmailBtn.href = buildGmailProductUrl(product);
   modalEl.classList.remove("hidden");
 }
-
-function updateOrderTotals() {
-  if (!activeProduct) return;
-  const unitPrice = Math.round(Number(activeProduct.pricePkr || 0));
-  const sub = unitPrice * orderQty;
-  const grand = sub + DELIVERY_FEE_PKR;
-  orderQtyValue.textContent = String(orderQty);
-  orderSubtotal.textContent = formatPkr(sub);
-  orderGrandTotal.textContent = formatPkr(grand);
-}
-
-function openOrderModal(product) {
-  if (!product || Number(product.stockCount || 0) <= 0) return;
-  activeProduct = product;
-  orderQty = 1;
-  selectedPaymentMethod = "CASH_ON_DELIVERY";
-  orderError.classList.add("hidden");
-  orderError.textContent = "";
-  orderForm.classList.remove("hidden");
-  orderSuccessView.classList.add("hidden");
-  orderProductName.textContent = product.name || "Product";
-  orderUnitPrice.textContent = `${formatPkr(product.pricePkr)} each`;
-  document.querySelectorAll(".pay-opt").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.method === "CASH_ON_DELIVERY");
-  });
-  walletPayBox.classList.add("hidden");
-  custTid.value = "";
-  updateOrderTotals();
-  modalEl.classList.add("hidden");
-  orderModalEl.classList.remove("hidden");
-}
-
-modalOrderNowBtn.addEventListener("click", () => {
-  if (activeProduct) openOrderModal(activeProduct);
-});
-
-qtyMinusBtn.addEventListener("click", () => {
-  if (orderQty > 1) {
-    orderQty--;
-    updateOrderTotals();
-  }
-});
-
-qtyPlusBtn.addEventListener("click", () => {
-  if (!activeProduct) return;
-  const maxStock = Math.min(50, Math.max(1, Number(activeProduct.stockCount || 1)));
-  if (orderQty < maxStock) {
-    orderQty++;
-    updateOrderTotals();
-  }
-});
-
-document.querySelectorAll(".pay-opt").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    selectedPaymentMethod = btn.dataset.method || "CASH_ON_DELIVERY";
-    document.querySelectorAll(".pay-opt").forEach((b) => b.classList.toggle("active", b === btn));
-    if (selectedPaymentMethod === "CASH_ON_DELIVERY") {
-      walletPayBox.classList.add("hidden");
-    } else {
-      const label = PAYMENT_LABELS[selectedPaymentMethod] || selectedPaymentMethod;
-      walletMethodTitle.textContent = `${label} Account (${PAYMENT_ACCOUNT_NAME})`;
-      if (openWalletAppBtn) {
-        openWalletAppBtn.textContent = `↗ Copy & Open ${label} App`;
-      }
-      walletPayBox.classList.remove("hidden");
-      try {
-        await navigator.clipboard.writeText(PAYMENT_ACCOUNT_NUMBER);
-      } catch {
-        // Ignore clipboard errors when permission denied
-      }
-    }
-  });
-});
-
-gpsFillBtn.addEventListener("click", () => {
-  if (!navigator.geolocation) {
-    gpsFillBtn.textContent = "GPS not supported on this browser";
-    return;
-  }
-  gpsFillBtn.disabled = true;
-  gpsFillBtn.textContent = "Fetching GPS location...";
-  navigator.geolocation.getCurrentPosition(
-    async (pos) => {
-      const lat = pos.coords.latitude.toFixed(5);
-      const lon = pos.coords.longitude.toFixed(5);
-      let filled = `GPS: ${lat}, ${lon}`;
-      try {
-        const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.display_name) {
-            filled = String(data.display_name).slice(0, 320);
-          }
-        }
-      } catch {
-        // Keep GPS coordinates fallback
-      }
-      custAddress.value = filled;
-      gpsFillBtn.textContent = "📍 Location Added ✓";
-      gpsFillBtn.disabled = false;
-    },
-    () => {
-      gpsFillBtn.textContent = "📍 Could not access GPS — type address";
-      gpsFillBtn.disabled = false;
-    },
-    { enableHighAccuracy: true, timeout: 10000 },
-  );
-});
-
-orderForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  orderError.classList.add("hidden");
-
-  if (!db || !activeProduct) {
-    orderError.textContent = "Live store connection unavailable. Please order via WhatsApp.";
-    orderError.classList.remove("hidden");
-    return;
-  }
-
-  const name = custName.value.trim();
-  const phone = custPhone.value.trim();
-  const address = custAddress.value.trim();
-  const tid = selectedPaymentMethod === "CASH_ON_DELIVERY" ? "" : custTid.value.trim();
-  const note = custNote.value.trim();
-  const unitPrice = Math.round(Number(activeProduct.pricePkr || 0));
-  const quantity = Math.round(Number(orderQty));
-  const totalPkr = Math.round(unitPrice * quantity + DELIVERY_FEE_PKR);
-
-  if (name.length < 2) {
-    orderError.textContent = "Please enter your full name (at least 2 characters).";
-    orderError.classList.remove("hidden");
-    return;
-  }
-  if (!/^[0-9+\-\s]{7,25}$/.test(phone)) {
-    orderError.textContent = "Please enter a valid mobile/WhatsApp number (digits and optional +).";
-    orderError.classList.remove("hidden");
-    return;
-  }
-  if (address.length < 5) {
-    orderError.textContent = "Please enter your full delivery address, city & country.";
-    orderError.classList.remove("hidden");
-    return;
-  }
-  if (unitPrice <= 0 || quantity < 1 || quantity > 50) {
-    orderError.textContent = "Invalid product quantity or price.";
-    orderError.classList.remove("hidden");
-    return;
-  }
-
-  submitOrderBtn.disabled = true;
-  submitOrderBtn.textContent = "Sending Order to Owner App...";
-
-  const orderPayload = {
-    customerId: "web_guest",
-    customerName: name.slice(0, 100),
-    customerPhone: phone.slice(0, 25),
-    deliveryAddress: address.slice(0, 350),
-    customerNote: note.slice(0, 300),
-    items: [
-      {
-        productId: String(activeProduct.id).slice(0, 128),
-        productName: String(activeProduct.name || "Item").slice(0, 140),
-        unitPricePkr: unitPrice,
-        quantity,
-      },
-    ],
-    totalPkr,
-    paymentMethod: selectedPaymentMethod,
-    transactionId: tid.slice(0, 80),
-    orderSource: "WEBSITE",
-    status: "PENDING",
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  try {
-    const docRef = await addDoc(collection(db, "orders"), orderPayload);
-    const shortId = docRef.id.slice(0, 6).toUpperCase();
-    successOrderMeta.textContent = `Order #${shortId} • ${formatPkr(totalPkr)} • ${PAYMENT_LABELS[selectedPaymentMethod]}`;
-    successWhatsAppBtn.href = buildWhatsAppOrderUrl(docRef.id, orderPayload);
-    orderForm.classList.add("hidden");
-    orderSuccessView.classList.remove("hidden");
-    custNote.value = "";
-    custTid.value = "";
-  } catch (err) {
-    console.error("Order submit error:", err);
-    orderError.textContent = "Could not submit order right now. Please try again or tap WhatsApp.";
-    orderError.classList.remove("hidden");
-  } finally {
-    submitOrderBtn.disabled = false;
-    submitOrderBtn.textContent = "Place Live Order Now";
-  }
-});
 
 function renderProducts() {
   const q = searchTerm.trim().toLowerCase();
@@ -502,6 +1173,13 @@ function renderProducts() {
       if (Boolean(b.featured) !== Boolean(a.featured)) return b.featured ? 1 : -1;
       return (b._ts || 0) - (a._ts || 0);
     });
+  }
+
+  if (allProducts.length > 0) {
+    statusEl.textContent =
+      list.length === allProducts.length
+        ? `Showing ${allProducts.length} live item(s) synced from DAATA MOBILE app.`
+        : `Showing ${list.length} of ${allProducts.length} item(s).`;
   }
 
   gridEl.replaceChildren();
@@ -541,7 +1219,6 @@ function renderProducts() {
       imgWrap.appendChild(top);
     }
 
-    // Only show overlay on image when sold out; stock left count sits beside the price below
     if (stock <= 0) {
       const stBadge = document.createElement("span");
       stBadge.className = "stock-badge out-stock";
@@ -573,29 +1250,38 @@ function renderProducts() {
 
     priceRow.append(price, dealPill);
 
+    if (allProducts.length > 0) {
+      statusEl.textContent =
+        list.length === allProducts.length
+          ? `Showing ${allProducts.length} live item(s) synced from DAATA MOBILE app.`
+          : `Showing ${list.length} of ${allProducts.length} item(s).`;
+    }
+
     const actionsRow = document.createElement("div");
     actionsRow.className = "card-actions-row";
+
+    const addCartBtn = document.createElement("button");
+    addCartBtn.type = "button";
+    addCartBtn.className = "btn btn-outline-gold btn-sm btn-cart-add";
+    addCartBtn.disabled = stock <= 0;
+    addCartBtn.textContent = "+ Cart";
+    addCartBtn.setAttribute("aria-label", `Add ${product.name} to cart`);
+    addCartBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      addToCart(product);
+    });
 
     const orderBtn = document.createElement("button");
     orderBtn.type = "button";
     orderBtn.className = "btn btn-gold btn-sm btn-order";
     orderBtn.disabled = stock <= 0;
-    orderBtn.textContent = stock <= 0 ? "Out of Stock" : "Order Now";
+    orderBtn.textContent = stock <= 0 ? "Out" : "Buy Now";
     orderBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      openOrderModal(product);
+      openCheckoutModal("DIRECT", product);
     });
 
-    const waBtn = document.createElement("a");
-    waBtn.className = "btn btn-emerald btn-sm btn-wa";
-    waBtn.href = buildWhatsAppProductUrl(product);
-    waBtn.target = "_blank";
-    waBtn.rel = "noopener noreferrer";
-    waBtn.setAttribute("aria-label", `WhatsApp inquiry for ${product.name}`);
-    waBtn.textContent = "WA";
-    waBtn.addEventListener("click", (e) => e.stopPropagation());
-
-    actionsRow.append(orderBtn, waBtn);
+    actionsRow.append(addCartBtn, orderBtn);
     body.append(cat, title, priceRow, actionsRow);
     card.append(imgWrap, body);
     gridEl.appendChild(card);
@@ -604,6 +1290,14 @@ function renderProducts() {
 
 searchInput.addEventListener("input", (e) => {
   searchTerm = e.target.value;
+  searchClearBtn.classList.toggle("hidden", !searchTerm.trim());
+  renderProducts();
+});
+searchClearBtn.addEventListener("click", () => {
+  searchTerm = "";
+  searchInput.value = "";
+  searchClearBtn.classList.add("hidden");
+  searchInput.focus();
   renderProducts();
 });
 sortSelect.addEventListener("change", (e) => {
@@ -614,6 +1308,7 @@ clearFiltersBtn.addEventListener("click", () => {
   searchTerm = "";
   selectedCategory = "ALL";
   searchInput.value = "";
+  searchClearBtn.classList.add("hidden");
   renderCategories();
   renderProducts();
 });
@@ -628,6 +1323,8 @@ orderModalEl.addEventListener("click", (e) => {
 successDoneBtn.addEventListener("click", () => orderModalEl.classList.add("hidden"));
 
 renderCategories();
+syncCartBadges();
+syncOrdersBadge();
 
 // Connect live to Firestore (public read of active products + create-only website guest orders)
 try {
@@ -654,7 +1351,6 @@ try {
       renderProducts();
     },
   );
-  // Live sync dynamic shop categories managed by owner
   onSnapshot(
     collection(db, "categories"),
     (catSnap) => {
