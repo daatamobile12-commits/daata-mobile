@@ -11,7 +11,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Default fallback APK link (owner can override live from Android App -> Owner -> Store tab!)
-const APK_DOWNLOAD_URL = "";
+const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 let DELIVERY_FEE_PKR = 200;
