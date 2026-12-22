@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Replace this with your hosted APK link (GitHub Releases / Google Drive / Firebase Hosting)
-const APK_DOWNLOAD_URL = "";
+const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 const DELIVERY_FEE_PKR = 200;
