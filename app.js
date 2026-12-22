@@ -2,6 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebas
 import {
   getFirestore,
   collection,
+  doc,
   query,
   where,
   onSnapshot,
@@ -9,13 +10,15 @@ import {
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
-// Replace this with your hosted APK link (GitHub Releases / Google Drive / Firebase Hosting)
-const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
+// Default fallback APK link (owner can override live from Android App -> Owner -> Store tab!)
+const APK_DOWNLOAD_URL = "";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
-const DELIVERY_FEE_PKR = 200;
+let DELIVERY_FEE_PKR = 200;
 const PAYMENT_ACCOUNT_NUMBER = "03066640003";
 const PAYMENT_ACCOUNT_NAME = "Qamarurhman";
+const DEFAULT_MAPS_URL = "https://share.google/bbM63PcLCUxqaCAzF";
+const DEFAULT_LOCATION = "Ali Pur Chattha, Madina Chowk, Ahmed Center";
 
 const PAYMENT_LABELS = {
   CASH_ON_DELIVERY: "Cash on Delivery",
@@ -91,6 +94,118 @@ function safeImageSrc(product) {
   return product.category === "SMARTPHONES" || product.category === "TABLETS_LAPTOPS"
     ? "fallback-phone.jpg"
     : "fallback-accessory.jpg";
+}
+
+function safeBannerSrc(base64, url, fallbackFile) {
+  if (typeof base64 === "string" && base64.length > 20) {
+    const clean = base64.trim();
+    if (/^[A-Za-z0-9+/=]+$/.test(clean.slice(0, 120))) {
+      return "data:image/jpeg;base64," + clean;
+    }
+  }
+  if (typeof url === "string" && url.trim().startsWith("https://")) {
+    return url.trim();
+  }
+  return fallbackFile;
+}
+
+function applyStorefrontConfig(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  const heroBadgeEl = document.getElementById("heroBadge");
+  const heroTitleEl = document.getElementById("heroTitle");
+  const heroSubtitleEl = document.getElementById("heroSubtitle");
+  const heroBgImg = document.getElementById("heroBgImg");
+  const heroLocationPill = document.getElementById("heroLocationPill");
+  const menuLocationText = document.getElementById("menuLocationText");
+  const footerLocationText = document.getElementById("footerLocationText");
+  const announcementBar = document.getElementById("announcementBar");
+  const announcementText = document.getElementById("announcementText");
+  const repairSection = document.getElementById("repair-service");
+  const repairTitleEl = document.getElementById("repairTitle");
+  const repairSubtitleEl = document.getElementById("repairSubtitle");
+  const repairBgImg = document.getElementById("repairBgImg");
+  const deliveryFeeStat = document.getElementById("deliveryFeeStat");
+  const trustDeliveryText = document.getElementById("trustDeliveryText");
+  const apkLinkEl = document.getElementById("apkDownloadLink");
+
+  if (heroBadgeEl && typeof cfg.heroBadge === "string" && cfg.heroBadge.trim()) {
+    heroBadgeEl.textContent = cfg.heroBadge.trim();
+  }
+  if (heroTitleEl && typeof cfg.heroTitle === "string" && cfg.heroTitle.trim()) {
+    heroTitleEl.textContent = cfg.heroTitle.trim().replace(/\n+/g, " ");
+  }
+  if (heroSubtitleEl && typeof cfg.heroSubtitle === "string" && cfg.heroSubtitle.trim()) {
+    heroSubtitleEl.textContent = cfg.heroSubtitle.trim();
+  }
+  if (heroBgImg) {
+    const nextHeroSrc = safeBannerSrc(cfg.heroImageBase64, cfg.heroImageUrl, "hero-showcase.jpg");
+    heroBgImg.src = nextHeroSrc;
+    heroBgImg.onerror = () => {
+      heroBgImg.src = "hero-showcase.jpg";
+    };
+  }
+
+  const announce = typeof cfg.announcement === "string" ? cfg.announcement.trim() : "";
+  if (announcementBar && announcementText) {
+    if (announce) {
+      announcementText.textContent = announce;
+      announcementBar.classList.remove("hidden");
+    } else {
+      announcementText.textContent = "";
+      announcementBar.classList.add("hidden");
+    }
+  }
+
+  const loc = typeof cfg.locationText === "string" && cfg.locationText.trim()
+    ? cfg.locationText.trim()
+    : DEFAULT_LOCATION;
+  if (heroLocationPill) heroLocationPill.textContent = loc;
+  if (menuLocationText) menuLocationText.textContent = loc;
+  if (footerLocationText) footerLocationText.textContent = loc;
+
+  const mapsUrl = typeof cfg.mapsUrl === "string" && cfg.mapsUrl.trim().startsWith("https://")
+    ? cfg.mapsUrl.trim()
+    : DEFAULT_MAPS_URL;
+  document.querySelectorAll("[data-maps-link]").forEach((el) => {
+    el.setAttribute("href", mapsUrl);
+  });
+
+  if (repairSection) {
+    const enabled = cfg.repairEnabled !== false;
+    repairSection.classList.toggle("hidden", !enabled);
+  }
+  if (repairTitleEl && typeof cfg.repairTitle === "string" && cfg.repairTitle.trim()) {
+    repairTitleEl.textContent = cfg.repairTitle.trim();
+  }
+  if (repairSubtitleEl && typeof cfg.repairSubtitle === "string" && cfg.repairSubtitle.trim()) {
+    repairSubtitleEl.textContent = cfg.repairSubtitle.trim();
+  }
+  if (repairBgImg) {
+    const nextRepairSrc = safeBannerSrc(cfg.repairImageBase64, cfg.repairImageUrl, "repair-service.jpg");
+    repairBgImg.src = nextRepairSrc;
+    repairBgImg.onerror = () => {
+      repairBgImg.src = "repair-service.jpg";
+    };
+  }
+
+  const feeNum = Number(cfg.deliveryFeePkr);
+  if (Number.isFinite(feeNum) && feeNum >= 0 && feeNum <= 50000) {
+    DELIVERY_FEE_PKR = Math.round(feeNum);
+    if (deliveryFeeStat) deliveryFeeStat.textContent = `Rs. ${DELIVERY_FEE_PKR}`;
+    if (trustDeliveryText) trustDeliveryText.textContent = `Flat Rs. ${DELIVERY_FEE_PKR}`;
+    if (typeof syncCartBadges === "function") syncCartBadges();
+  }
+
+  const apkUrl = typeof cfg.apkUrl === "string" ? cfg.apkUrl.trim() : "";
+  if (apkLinkEl) {
+    if (apkUrl.startsWith("https://")) {
+      apkLinkEl.href = apkUrl;
+      apkLinkEl.setAttribute("download", "DaataMobile.apk");
+    } else if (APK_DOWNLOAD_URL) {
+      apkLinkEl.href = APK_DOWNLOAD_URL;
+      apkLinkEl.setAttribute("download", "DaataMobile.apk");
+    }
+  }
 }
 
 function buildWhatsAppProductUrl(product) {
@@ -212,9 +327,28 @@ const modalPrice = document.getElementById("modalPrice");
 const modalDesc = document.getElementById("modalDesc");
 const modalAddToCartBtn = document.getElementById("modalAddToCartBtn");
 const modalOrderNowBtn = document.getElementById("modalOrderNowBtn");
-const modalWaBtn = document.getElementById("modalWhatsAppBtn");
+const modalInquiryBtn = document.getElementById("modalInquiryBtn");
 const modalGmailBtn = document.getElementById("modalGmailBtn");
 const closeModalBtn = document.getElementById("closeModalBtn");
+
+// Direct In-App Inquiry Modal (writes straight to Owner App -> Messages -> Web Inbox)
+const inquiryModalEl = document.getElementById("inquiryModal");
+const closeInquiryModalBtn = document.getElementById("closeInquiryModalBtn");
+const inquiryFormView = document.getElementById("inquiryFormView");
+const inqSuccessView = document.getElementById("inqSuccessView");
+const inqSuccessMeta = document.getElementById("inqSuccessMeta");
+const inquiryProductBadge = document.getElementById("inquiryProductBadge");
+const inquiryProductText = document.getElementById("inquiryProductText");
+const inquiryClearProductBtn = document.getElementById("inquiryClearProductBtn");
+const inqName = document.getElementById("inqName");
+const inqPhone = document.getElementById("inqPhone");
+const inqMessage = document.getElementById("inqMessage");
+const inqError = document.getElementById("inqError");
+const inqSubmitBtn = document.getElementById("inqSubmitBtn");
+const inqDoneBtn = document.getElementById("inqDoneBtn");
+const dockCartBtn = document.getElementById("dockCartBtn");
+let selectedInquiryTopic = "GENERAL";
+let selectedInquiryProduct = "";
 
 // 3-Step Checkout Modal
 const orderModalEl = document.getElementById("orderModal");
@@ -384,6 +518,161 @@ if (moreMenuBtn && moreMenuDropdown) {
       orderModalEl.classList.add("hidden");
       cartModalEl.classList.add("hidden");
       myOrdersModalEl.classList.add("hidden");
+      if (inquiryModalEl) inquiryModalEl.classList.add("hidden");
+    }
+  });
+}
+
+// ===== Direct In-App Inquiry Modal (Owner App -> Messages -> Web Inbox) =====
+const INQUIRY_TOPIC_LABELS = {
+  GENERAL: "General Inquiry",
+  REPAIR: "Repair Service",
+  PRODUCT: "Product Price",
+  ORDER: "Order Help",
+};
+
+function setInquiryTopic(topic) {
+  const valid = Object.prototype.hasOwnProperty.call(INQUIRY_TOPIC_LABELS, topic) ? topic : "GENERAL";
+  selectedInquiryTopic = valid;
+  document.querySelectorAll(".inquiry-chip").forEach((chip) => {
+    chip.classList.toggle("active", chip.dataset.topic === valid);
+  });
+}
+
+function setInquiryProductContext(name) {
+  selectedInquiryProduct = typeof name === "string" ? name.trim().slice(0, 140) : "";
+  if (inquiryProductBadge && inquiryProductText) {
+    if (selectedInquiryProduct) {
+      inquiryProductText.textContent = `About: ${selectedInquiryProduct}`;
+      inquiryProductBadge.classList.remove("hidden");
+    } else {
+      inquiryProductText.textContent = "";
+      inquiryProductBadge.classList.add("hidden");
+    }
+  }
+}
+
+function openInquiryModal(topic = "GENERAL", productName = "") {
+  if (!inquiryModalEl) return;
+  setMoreMenuOpen(false);
+  modalEl.classList.add("hidden");
+  cartModalEl.classList.add("hidden");
+  orderModalEl.classList.add("hidden");
+  myOrdersModalEl.classList.add("hidden");
+
+  setInquiryTopic(topic);
+  setInquiryProductContext(productName);
+  if (inqError) inqError.classList.add("hidden");
+  if (inquiryFormView) inquiryFormView.classList.remove("hidden");
+  if (inqSuccessView) inqSuccessView.classList.add("hidden");
+
+  const saved = readStorage(CUSTOMER_STORAGE_KEY, null);
+  if (saved) {
+    if (inqName && !inqName.value && saved.name) inqName.value = saved.name;
+    if (inqPhone && !inqPhone.value && saved.phone) inqPhone.value = saved.phone;
+  }
+
+  inquiryModalEl.classList.remove("hidden");
+}
+
+function closeInquiryModal() {
+  if (inquiryModalEl) inquiryModalEl.classList.add("hidden");
+}
+
+document.querySelectorAll("[data-open-inquiry]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    openInquiryModal(btn.dataset.openInquiry || "GENERAL");
+  });
+});
+
+document.querySelectorAll(".inquiry-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    setInquiryTopic(chip.dataset.topic || "GENERAL");
+  });
+});
+
+if (inquiryClearProductBtn) {
+  inquiryClearProductBtn.addEventListener("click", () => setInquiryProductContext(""));
+}
+if (closeInquiryModalBtn) closeInquiryModalBtn.addEventListener("click", closeInquiryModal);
+if (inqDoneBtn) inqDoneBtn.addEventListener("click", closeInquiryModal);
+if (inquiryModalEl) {
+  inquiryModalEl.addEventListener("click", (e) => {
+    if (e.target === inquiryModalEl) closeInquiryModal();
+  });
+}
+if (modalInquiryBtn) {
+  modalInquiryBtn.addEventListener("click", () => {
+    const pName = activeProduct ? String(activeProduct.name || "") : "";
+    openInquiryModal("PRODUCT", pName);
+  });
+}
+if (dockCartBtn) {
+  dockCartBtn.addEventListener("click", openCartModal);
+}
+
+if (inqSubmitBtn) {
+  inqSubmitBtn.addEventListener("click", async () => {
+    if (inqError) inqError.classList.add("hidden");
+    const name = (inqName?.value || "").trim();
+    const phone = (inqPhone?.value || "").trim();
+    const message = (inqMessage?.value || "").trim();
+
+    if (name.length < 2 || name.length > 100) {
+      inqError.textContent = "Please enter your name (at least 2 characters).";
+      inqError.classList.remove("hidden");
+      return;
+    }
+    if (!/^[0-9+\-\s]{7,25}$/.test(phone)) {
+      inqError.textContent = "Please enter a valid phone number so the owner can reach you.";
+      inqError.classList.remove("hidden");
+      return;
+    }
+    if (message.length < 2 || message.length > 1000) {
+      inqError.textContent = "Please write a short message or repair issue (at least 2 characters).";
+      inqError.classList.remove("hidden");
+      return;
+    }
+    if (!db) {
+      inqError.textContent = "Live connection unavailable. Please call +92 306 6640005.";
+      inqError.classList.remove("hidden");
+      return;
+    }
+
+    inqSubmitBtn.disabled = true;
+    inqSubmitBtn.textContent = "Sending to Owner App...";
+    try {
+      await addDoc(collection(db, "web_inquiries"), {
+        customerName: name,
+        customerPhone: phone,
+        topic: selectedInquiryTopic,
+        productName: selectedInquiryProduct,
+        message,
+        status: "NEW",
+        ownerNote: "",
+        orderSource: "WEBSITE",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const prev = readStorage(CUSTOMER_STORAGE_KEY, {}) || {};
+      writeStorage(CUSTOMER_STORAGE_KEY, { ...prev, name, phone });
+
+      if (inqSuccessMeta) {
+        const topicLabel = INQUIRY_TOPIC_LABELS[selectedInquiryTopic] || "Inquiry";
+        inqSuccessMeta.textContent = `${topicLabel} sent from ${name} (${phone})`;
+      }
+      if (inqMessage) inqMessage.value = "";
+      if (inquiryFormView) inquiryFormView.classList.add("hidden");
+      if (inqSuccessView) inqSuccessView.classList.remove("hidden");
+      showToast("Message sent straight to Owner App!");
+    } catch (err) {
+      console.error("Inquiry submit error:", err);
+      inqError.textContent = "Could not send message right now. Please try again or call owner.";
+      inqError.classList.remove("hidden");
+    } finally {
+      inqSubmitBtn.disabled = false;
+      inqSubmitBtn.textContent = "Send Directly to Owner App";
     }
   });
 }
@@ -1144,8 +1433,7 @@ function openProductModal(product) {
   modalAddToCartBtn.disabled = stock <= 0;
   modalOrderNowBtn.textContent = stock <= 0 ? "Out of Stock" : "Buy Now";
   modalAddToCartBtn.textContent = stock <= 0 ? "Unavailable" : "+ Add to Cart";
-  modalWaBtn.href = buildWhatsAppProductUrl(product);
-  modalGmailBtn.href = buildGmailProductUrl(product);
+  if (modalGmailBtn) modalGmailBtn.href = buildGmailProductUrl(product);
   modalEl.classList.remove("hidden");
 }
 
@@ -1373,6 +1661,17 @@ try {
     },
     (err) => {
       console.warn("Categories read fallback:", err);
+    },
+  );
+  onSnapshot(
+    doc(db, "storefront", "config"),
+    (cfgSnap) => {
+      if (cfgSnap.exists()) {
+        applyStorefrontConfig(cfgSnap.data());
+      }
+    },
+    (err) => {
+      console.warn("Storefront config fallback:", err);
     },
   );
 } catch (err) {
