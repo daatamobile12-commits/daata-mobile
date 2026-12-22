@@ -232,16 +232,28 @@ img { max-width: 100%; }
   outline: none;
 }
 .menu-ico {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.96rem;
   flex-shrink: 0;
+  transition: transform 0.14s ease;
 }
+.menu-item:hover .menu-ico { transform: scale(1.06); }
+.ico-gold { color: var(--gold-bright); background: rgba(245, 197, 66, 0.14); border-color: rgba(245, 197, 66, 0.3); }
+.ico-amber { color: #fbbf24; background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.28); }
+.ico-emerald { color: #34d399; background: rgba(16, 185, 129, 0.14); border-color: rgba(52, 211, 153, 0.3); }
+.ico-android { color: #3ddc84; background: rgba(61, 220, 132, 0.14); border-color: rgba(61, 220, 132, 0.32); }
+.ico-blue { color: #60a5fa; background: rgba(59, 130, 246, 0.14); border-color: rgba(96, 165, 250, 0.32); }
+.ico-wa { color: #25d366; background: rgba(37, 211, 102, 0.14); border-color: rgba(37, 211, 102, 0.35); }
+.ico-gmail { background: rgba(255, 255, 255, 0.94); border-color: rgba(255, 255, 255, 0.5); }
+.ico-ep { background: rgba(0, 168, 89, 0.18); border-color: rgba(0, 168, 89, 0.45); }
+.ico-jc { background: rgba(217, 31, 38, 0.18); border-color: rgba(248, 113, 113, 0.45); }
+.ico-red { color: #f87171; background: rgba(239, 68, 68, 0.14); border-color: rgba(248, 113, 113, 0.32); }
 .menu-text {
   display: flex;
   flex-direction: column;
@@ -781,16 +793,72 @@ img { max-width: 100%; }
   margin-top: 12px;
 }
 
-/* App Banner */
-.app-banner {
-  margin-top: 14px;
-  background: linear-gradient(135deg, #1b1608, #121824);
-  border: 1px solid var(--border-strong);
-  border-radius: 24px;
-  padding: 24px;
+/* Bottom Combined Hub: Pay Easily Online + Download Android App */
+.bottom-hub {
+  margin-top: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 16px;
+  align-items: stretch;
 }
-.app-banner h2 { margin-top: 8px; }
-.app-banner p { color: var(--muted); max-width: 600px; }
+.payment-bottom-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 22px;
+  height: 100%;
+}
+.pay-chips-bottom {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.app-banner {
+  background:
+    radial-gradient(circle at top right, rgba(61, 220, 132, 0.14), transparent 55%),
+    linear-gradient(135deg, #1b1608, #111827);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  height: 100%;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42);
+}
+.app-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.app-android-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: rgba(61, 220, 132, 0.16);
+  border: 1px solid rgba(61, 220, 132, 0.45);
+  color: #3ddc84;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.app-banner h2 {
+  font-size: clamp(1.25rem, 2.6vw, 1.55rem);
+  line-height: 1.2;
+}
+.app-banner p {
+  color: #b4bece;
+  margin: 0;
+  font-size: 0.92rem;
+}
+.app-banner-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+}
 
 /* Footer */
 .footer {
@@ -1256,6 +1324,8 @@ img { max-width: 100%; }
 /* Tablet & Medium screens (prevents right-edge clipping in desktop-mode phones!) */
 @media (max-width: 900px) {
   .payment-hero-card { grid-template-columns: 1fr; gap: 14px; }
+  .bottom-hub { grid-template-columns: 1fr; }
+  .pay-chips-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .hero { grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr); padding: 22px; }
 }
 
