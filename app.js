@@ -1,5 +1,12 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
 import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  onAuthStateChanged,
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+import {
   getFirestore,
   collection,
   doc,
@@ -7,11 +14,13 @@ import {
   where,
   onSnapshot,
   addDoc,
+  setDoc,
+  updateDoc,
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Default fallback APK link (owner can override live from Android App -> Owner -> Store tab!)
-const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
+const APK_DOWNLOAD_URL = "";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 let DELIVERY_FEE_PKR = 200;
@@ -191,10 +200,16 @@ function applyStorefrontConfig(cfg) {
   const feeNum = Number(cfg.deliveryFeePkr);
   if (Number.isFinite(feeNum) && feeNum >= 0 && feeNum <= 50000) {
     DELIVERY_FEE_PKR = Math.round(feeNum);
-    if (deliveryFeeStat) deliveryFeeStat.textContent = `Rs. ${DELIVERY_FEE_PKR}`;
-    if (trustDeliveryText) trustDeliveryText.textContent = `Flat Rs. ${DELIVERY_FEE_PKR}`;
-    if (typeof syncCartBadges === "function") syncCartBadges();
   }
+  const orderFeeEl = document.getElementById("orderDeliveryFee");
+  const cartFeeEl = document.getElementById("cartDeliveryFee");
+  const payNoteEl = document.getElementById("paymentDeliveryNote");
+  if (orderFeeEl) orderFeeEl.textContent = DELIVERY_FEE_PKR === 0 ? "Free" : `Rs. ${DELIVERY_FEE_PKR}`;
+  if (cartFeeEl) cartFeeEl.textContent = DELIVERY_FEE_PKR === 0 ? "Free" : `Rs. ${DELIVERY_FEE_PKR}`;
+  if (payNoteEl) payNoteEl.textContent = `AMOUNT PAYABLE (INCL. RS. ${DELIVERY_FEE_PKR} DELIVERY)`;
+  if (typeof syncCartBadges === "function") syncCartBadges();
+  if (typeof renderCartModal === "function") renderCartModal();
+  if (typeof updateOrderTotals === "function") updateOrderTotals();
 
   const apkUrl = typeof cfg.apkUrl === "string" ? cfg.apkUrl.trim() : "";
   if (apkLinkEl) {
@@ -226,7 +241,7 @@ function buildOrderMessageLines(orderId, orderData, customerEmail) {
   const lines = [
     `Assalam o Alaikum Hussnain Lone! New Website Order #${shortId}`,
     ...itemLines,
-    `Total: ${formatPkr(orderData.totalPkr)} (incl. Rs. ${DELIVERY_FEE_PKR} delivery)`,
+    `Total: ${formatPkr(orderData.totalPkr)}`,
     `Payment: ${payLabel}`,
   ];
   if (orderData.transactionId) lines.push(`TID: ${orderData.transactionId}`);
@@ -266,6 +281,14 @@ function showToast(text) {
 }
 
 let db = null;
+let auth = null;
+let currentAuthUser = null;
+let unsubAccountOrders = null;
+let unsubChatThread = null;
+let unsubChatMessages = null;
+let activeChatThreadData = null;
+let currentUnreadCustomerCount = 0;
+let initializedWebUnread = -1;
 let allProducts = [];
 let selectedCategory = "ALL";
 let searchTerm = "";
@@ -783,13 +806,18 @@ function syncCartBadges() {
   const totalQty = getCartCount();
   cartBadgeCount.textContent = String(totalQty);
   cartBadgeCount.classList.toggle("hidden", totalQty === 0);
+  const dockCartBadgeEl = document.getElementById("dockCartBadge");
+  if (dockCartBadgeEl) {
+    dockCartBadgeEl.textContent = totalQty > 9 ? "9+" : String(totalQty);
+    dockCartBadgeEl.classList.toggle("hidden", totalQty === 0);
+  }
   menuCartBadge.textContent = String(totalQty);
   menuCartBadge.classList.toggle("hidden", totalQty === 0);
 
   floatingCartBar.classList.toggle("hidden", totalQty === 0);
   fcbCount.textContent = String(totalQty);
   fcbItemsLabel.textContent = `${totalQty} ${totalQty === 1 ? "item" : "items"} in cart`;
-  fcbTotalLabel.textContent = formatPkr(getCartSubtotal() + DELIVERY_FEE_PKR) + " incl. delivery";
+  fcbTotalLabel.textContent = formatPkr(getCartSubtotal());
 }
 function syncOrdersBadge() {
   const n = savedOrders.length;
@@ -878,8 +906,30 @@ function createItemRowElement(item, onMinus, onPlus, onRemove) {
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
     rmBtn.className = "item-remove-btn";
-    rmBtn.textContent = "🗑";
     rmBtn.setAttribute("aria-label", `Remove ${item.name}`);
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const p1 = document.createElementNS(svgNS, "path");
+    p1.setAttribute("d", "M3 6h18");
+    const p2 = document.createElementNS(svgNS, "path");
+    p2.setAttribute("d", "M8 6V4h8v2");
+    const p3 = document.createElementNS(svgNS, "path");
+    p3.setAttribute("d", "M19 6l-1 14H6L5 6");
+    const p4 = document.createElementNS(svgNS, "path");
+    p4.setAttribute("d", "M10 11v6");
+    const p5 = document.createElementNS(svgNS, "path");
+    p5.setAttribute("d", "M14 11v6");
+    svg.append(p1, p2, p3, p4, p5);
+    rmBtn.appendChild(svg);
     rmBtn.addEventListener("click", onRemove);
     actionRow.appendChild(rmBtn);
   }
@@ -1056,12 +1106,19 @@ function renderCheckoutItems() {
         if (item.quantity > 1) {
           item.quantity -= 1;
           if (checkoutMode === "CART") saveCart();
-        } else if (checkoutMode === "CART" && cartItems.length > 1) {
+          renderCheckoutItems();
+          updateOrderTotals();
+        } else if (checkoutMode === "CART") {
           cartItems.splice(idx, 1);
           saveCart();
+          if (cartItems.length === 0) {
+            orderModalEl.classList.add("hidden");
+            showToast("Cart is now empty.");
+            return;
+          }
+          renderCheckoutItems();
+          updateOrderTotals();
         }
-        renderCheckoutItems();
-        updateOrderTotals();
       },
       () => {
         if (item.quantity < (item.maxStock || 50)) {
@@ -1073,10 +1130,15 @@ function renderCheckoutItems() {
           showToast(`Max ${item.maxStock || 50} available.`);
         }
       },
-      checkoutMode === "CART" && cartItems.length > 1
+      checkoutMode === "CART"
         ? () => {
             cartItems.splice(idx, 1);
             saveCart();
+            if (cartItems.length === 0) {
+              orderModalEl.classList.add("hidden");
+              showToast("Removed from cart.");
+              return;
+            }
             renderCheckoutItems();
             updateOrderTotals();
           }
@@ -1330,7 +1392,7 @@ submitOrderBtn.addEventListener("click", async () => {
   submitOrderBtn.textContent = "Placing Order...";
 
   const orderPayload = {
-    customerId: "web_guest",
+    customerId: currentAuthUser ? currentAuthUser.uid : "web_guest",
     customerName: name.slice(0, 100),
     customerPhone: phone.slice(0, 25),
     deliveryAddress: address.slice(0, 350),
@@ -1614,10 +1676,475 @@ renderCategories();
 syncCartBadges();
 syncOrdersBadge();
 
-// Connect live to Firestore (public read of active products + create-only website guest orders)
+// ===== Customer Account, Google Sign-In, Live Orders & 2-Way Owner Chat =====
+const accountHeaderBtn = document.getElementById("accountHeaderBtn");
+const accountIconSvg = document.getElementById("accountIconSvg");
+const accountHeaderAvatar = document.getElementById("accountHeaderAvatar");
+const accountUnreadBadge = document.getElementById("accountUnreadBadge");
+const menuAccountBtn = document.getElementById("menuAccountBtn");
+const menuAccountTitle = document.getElementById("menuAccountTitle");
+const menuAccountSub = document.getElementById("menuAccountSub");
+const menuChatBadge = document.getElementById("menuChatBadge");
+const dockAccountBtn = document.getElementById("dockAccountBtn");
+const dockCenterFab = document.getElementById("dockCenterFab");
+const dockChatBadge = document.getElementById("dockChatBadge");
+
+const accountModalEl = document.getElementById("accountModal");
+const accountModalTitle = document.getElementById("accountModalTitle");
+const closeAccountModalBtn = document.getElementById("closeAccountModalBtn");
+const accountSignedOutView = document.getElementById("accountSignedOutView");
+const accountSignedInView = document.getElementById("accountSignedInView");
+const googleSignInBtn = document.getElementById("googleSignInBtn");
+const authGuestChatBtn = document.getElementById("authGuestChatBtn");
+const authError = document.getElementById("authError");
+const accAvatarImg = document.getElementById("accAvatarImg");
+const accAvatarFallback = document.getElementById("accAvatarFallback");
+const accUserName = document.getElementById("accUserName");
+const accUserEmail = document.getElementById("accUserEmail");
+const signOutBtn = document.getElementById("signOutBtn");
+const accTabOrders = document.getElementById("accTabOrders");
+const accTabChat = document.getElementById("accTabChat");
+const accChatUnreadPill = document.getElementById("accChatUnreadPill");
+const accOrdersPanel = document.getElementById("accOrdersPanel");
+const accOrdersEmpty = document.getElementById("accOrdersEmpty");
+const accOrdersList = document.getElementById("accOrdersList");
+const accChatPanel = document.getElementById("accChatPanel");
+const liveChatMessages = document.getElementById("liveChatMessages");
+const liveChatInput = document.getElementById("liveChatInput");
+const liveChatSendBtn = document.getElementById("liveChatSendBtn");
+const liveChatError = document.getElementById("liveChatError");
+
+let activeAccountTab = "orders";
+
+function syncChatUnreadBadges(count) {
+  currentUnreadCustomerCount = Math.max(0, Number(count || 0));
+  const txt = currentUnreadCustomerCount > 9 ? "9+" : String(currentUnreadCustomerCount);
+  [accountUnreadBadge, menuChatBadge, dockChatBadge, accChatUnreadPill].forEach((el) => {
+    if (!el) return;
+    el.textContent = txt;
+    el.classList.toggle("hidden", currentUnreadCustomerCount === 0);
+  });
+}
+
+function setAccountTab(tab) {
+  activeAccountTab = tab;
+  const isChat = tab === "chat";
+  if (accTabOrders) {
+    accTabOrders.classList.toggle("active", !isChat);
+    accTabOrders.setAttribute("aria-selected", String(!isChat));
+  }
+  if (accTabChat) {
+    accTabChat.classList.toggle("active", isChat);
+    accTabChat.setAttribute("aria-selected", String(isChat));
+  }
+  if (accOrdersPanel) accOrdersPanel.classList.toggle("hidden", isChat);
+  if (accChatPanel) accChatPanel.classList.toggle("hidden", !isChat);
+  if (isChat) {
+    markWebChatRead();
+    if (liveChatMessages) liveChatMessages.scrollTop = liveChatMessages.scrollHeight;
+  }
+}
+
+function openAccountModal(preferredTab = "orders") {
+  if (!accountModalEl) return;
+  if (typeof setMoreMenuOpen === "function") setMoreMenuOpen(false);
+  modalEl.classList.add("hidden");
+  cartModalEl.classList.add("hidden");
+  orderModalEl.classList.add("hidden");
+  myOrdersModalEl.classList.add("hidden");
+  if (inquiryModalEl) inquiryModalEl.classList.add("hidden");
+  if (authError) authError.classList.add("hidden");
+
+  if (currentAuthUser) {
+    accountModalTitle.textContent = "My Account";
+    accountSignedOutView.classList.add("hidden");
+    accountSignedInView.classList.remove("hidden");
+    setAccountTab(preferredTab);
+  } else {
+    accountModalTitle.textContent = "Sign In";
+    accountSignedOutView.classList.remove("hidden");
+    accountSignedInView.classList.add("hidden");
+  }
+  accountModalEl.classList.remove("hidden");
+}
+
+function closeAccountModal() {
+  if (accountModalEl) accountModalEl.classList.add("hidden");
+}
+
+async function markWebChatRead() {
+  if (!db || !currentAuthUser || !activeChatThreadData) return;
+  if (Number(activeChatThreadData.unreadForCustomer || 0) <= 0) return;
+  try {
+    await updateDoc(doc(db, "chats", currentAuthUser.uid), {
+      unreadForCustomer: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn("Could not mark chat read:", err);
+  }
+}
+
+function formatShortTime(ts) {
+  if (!ts) return "";
+  const ms = typeof ts.toMillis === "function" ? ts.toMillis() : Number(ts);
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  return new Date(ms).toLocaleString("en-PK", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function renderAccountOrders(orders) {
+  if (!accOrdersEmpty || !accOrdersList) return;
+  const isEmpty = !orders || orders.length === 0;
+  accOrdersEmpty.classList.toggle("hidden", !isEmpty);
+  accOrdersList.classList.toggle("hidden", isEmpty);
+  if (isEmpty) return;
+
+  accOrdersList.replaceChildren();
+  orders.forEach((ord) => {
+    const card = document.createElement("div");
+    card.className = "history-card";
+
+    const head = document.createElement("div");
+    head.className = "history-head";
+
+    const idEl = document.createElement("span");
+    idEl.className = "history-id";
+    idEl.textContent = `Order #${String(ord.id || "").slice(0, 6).toUpperCase()}`;
+
+    const stEl = document.createElement("span");
+    const stRaw = String(ord.status || "PENDING").toUpperCase();
+    stEl.className = "order-status-pill" +
+      (stRaw === "CANCELLED" ? " status-cancelled" : stRaw === "DELIVERED" ? " status-delivered" : "");
+    stEl.textContent = stRaw.replace(/_/g, " ");
+    head.append(idEl, stEl);
+
+    const itemsArr = Array.isArray(ord.items) ? ord.items : [];
+    const itemsEl = document.createElement("div");
+    itemsEl.className = "history-items";
+    itemsEl.textContent = itemsArr.map((it) => `${it.quantity}x ${it.productName}`).join(", ") || "Order items";
+
+    const sub = itemsArr.reduce((s, it) => s + Number(it.unitPricePkr || 0) * Number(it.quantity || 0), 0);
+    const fee = Math.max(0, Number(ord.totalPkr || 0) - sub);
+    const metaEl = document.createElement("div");
+    metaEl.className = "history-meta";
+    metaEl.textContent = `${formatShortTime(ord.createdAt)} • ${formatPkr(ord.totalPkr)} (Delivery: ${fee > 0 ? formatPkr(fee) : "Free"}) • ${PAYMENT_LABELS[ord.paymentMethod] || ord.paymentMethod || ""}`;
+
+    card.append(head, itemsEl, metaEl);
+    if (ord.ownerNote) {
+      const noteEl = document.createElement("div");
+      noteEl.className = "small";
+      noteEl.style.color = "#4ade80";
+      noteEl.style.marginTop = "4px";
+      noteEl.textContent = `Shop Note: ${ord.ownerNote}`;
+      card.appendChild(noteEl);
+    }
+    accOrdersList.appendChild(card);
+  });
+}
+
+function renderLiveChatMessages(messages) {
+  if (!liveChatMessages) return;
+  liveChatMessages.replaceChildren();
+  if (!messages || messages.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "chat-empty-note";
+    empty.textContent = "Start a conversation about wholesale rates, mobile repairs, or orders.";
+    liveChatMessages.appendChild(empty);
+    return;
+  }
+  messages.forEach((msg) => {
+    const isMine = String(msg.senderRole || "").toUpperCase() === "CUSTOMER";
+    const bubble = document.createElement("div");
+    bubble.className = "chat-bubble " + (isMine ? "chat-bubble-mine" : "chat-bubble-owner");
+
+    const meta = document.createElement("div");
+    meta.className = "chat-bubble-meta";
+    meta.textContent = isMine ? "You" : "Hussnain Lone (Owner)";
+
+    const body = document.createElement("div");
+    body.textContent = String(msg.text || "");
+
+    const time = document.createElement("div");
+    time.className = "chat-bubble-time";
+    time.textContent = formatShortTime(msg.createdAt);
+
+    bubble.append(meta, body, time);
+    liveChatMessages.appendChild(bubble);
+  });
+  liveChatMessages.scrollTop = liveChatMessages.scrollHeight;
+}
+
+function cleanupAccountListeners() {
+  if (typeof unsubAccountOrders === "function") { unsubAccountOrders(); unsubAccountOrders = null; }
+  if (typeof unsubChatThread === "function") { unsubChatThread(); unsubChatThread = null; }
+  if (typeof unsubChatMessages === "function") { unsubChatMessages(); unsubChatMessages = null; }
+  activeChatThreadData = null;
+  initializedWebUnread = -1;
+  syncChatUnreadBadges(0);
+}
+
+function attachAccountListeners(user) {
+  cleanupAccountListeners();
+  if (!db || !user) return;
+
+  const ordersQ = query(collection(db, "orders"), where("customerId", "==", user.uid));
+  unsubAccountOrders = onSnapshot(
+    ordersQ,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const ta = a.createdAt && typeof a.createdAt.toMillis === "function" ? a.createdAt.toMillis() : 0;
+          const tb = b.createdAt && typeof b.createdAt.toMillis === "function" ? b.createdAt.toMillis() : 0;
+          return tb - ta;
+        });
+      renderAccountOrders(list);
+    },
+    (err) => console.warn("Account orders read warning:", err),
+  );
+
+  unsubChatThread = onSnapshot(
+    doc(db, "chats", user.uid),
+    (snap) => {
+      if (!snap.exists()) {
+        activeChatThreadData = null;
+        initializedWebUnread = 0;
+        syncChatUnreadBadges(0);
+        return;
+      }
+      const data = snap.data();
+      activeChatThreadData = data;
+      const unread = Number(data.unreadForCustomer || 0);
+      const isChatOpen = accountModalEl && !accountModalEl.classList.contains("hidden") && activeAccountTab === "chat";
+      if (initializedWebUnread === -1) {
+        initializedWebUnread = unread;
+      } else if (unread > initializedWebUnread && String(data.lastSenderRole || "").toUpperCase() === "OWNER") {
+        if (isChatOpen) {
+          markWebChatRead();
+        } else {
+          showToast(`Owner replied: ${String(data.lastMessage || "New message").slice(0, 50)}`);
+        }
+        initializedWebUnread = unread;
+      } else {
+        initializedWebUnread = unread;
+      }
+      syncChatUnreadBadges(isChatOpen ? 0 : unread);
+    },
+    (err) => console.warn("Chat thread read warning:", err),
+  );
+
+  unsubChatMessages = onSnapshot(
+    collection(db, "chats", user.uid, "messages"),
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => {
+          const ta = a.createdAt && typeof a.createdAt.toMillis === "function" ? a.createdAt.toMillis() : 0;
+          const tb = b.createdAt && typeof b.createdAt.toMillis === "function" ? b.createdAt.toMillis() : 0;
+          return ta - tb;
+        });
+      renderLiveChatMessages(list);
+      const isChatOpen = accountModalEl && !accountModalEl.classList.contains("hidden") && activeAccountTab === "chat";
+      if (isChatOpen && list.length > 0) markWebChatRead();
+    },
+    (err) => console.warn("Chat messages read warning:", err),
+  );
+}
+
+function updateAccountUi(user) {
+  currentAuthUser = user || null;
+  if (user) {
+    const displayName = user.displayName || "Customer";
+    const email = user.email || "";
+    const photo = typeof user.photoURL === "string" && user.photoURL.startsWith("https://") ? user.photoURL : "";
+    if (accountIconSvg) accountIconSvg.classList.toggle("hidden", Boolean(photo));
+    if (accountHeaderAvatar) {
+      if (photo) {
+        accountHeaderAvatar.src = photo;
+        accountHeaderAvatar.classList.remove("hidden");
+      } else {
+        accountHeaderAvatar.classList.add("hidden");
+      }
+    }
+    if (accAvatarImg && accAvatarFallback) {
+      if (photo) {
+        accAvatarImg.src = photo;
+        accAvatarImg.classList.remove("hidden");
+        accAvatarFallback.classList.add("hidden");
+      } else {
+        accAvatarImg.classList.add("hidden");
+        accAvatarFallback.textContent = displayName.charAt(0).toUpperCase();
+        accAvatarFallback.classList.remove("hidden");
+      }
+    }
+    if (accUserName) accUserName.textContent = displayName;
+    if (accUserEmail) accUserEmail.textContent = email;
+    if (menuAccountTitle) menuAccountTitle.textContent = displayName;
+    if (menuAccountSub) menuAccountSub.textContent = "Live Orders & Owner Chat";
+    if (custName && !custName.value) custName.value = displayName;
+    if (custEmail && !custEmail.value && email) custEmail.value = email;
+    attachAccountListeners(user);
+    if (accountModalEl && !accountModalEl.classList.contains("hidden")) {
+      accountModalTitle.textContent = "My Account";
+      accountSignedOutView.classList.add("hidden");
+      accountSignedInView.classList.remove("hidden");
+      setAccountTab(activeAccountTab);
+    }
+  } else {
+    cleanupAccountListeners();
+    if (accountIconSvg) accountIconSvg.classList.remove("hidden");
+    if (accountHeaderAvatar) accountHeaderAvatar.classList.add("hidden");
+    if (menuAccountTitle) menuAccountTitle.textContent = "Login / Account";
+    if (menuAccountSub) menuAccountSub.textContent = "Google sign-in, orders & live chat";
+    if (accountModalEl && !accountModalEl.classList.contains("hidden")) {
+      accountModalTitle.textContent = "Sign In";
+      accountSignedOutView.classList.remove("hidden");
+      accountSignedInView.classList.add("hidden");
+    }
+  }
+}
+
+async function sendLiveWebChatMessage() {
+  if (!db || !currentAuthUser || !liveChatInput) return;
+  if (liveChatError) liveChatError.classList.add("hidden");
+  const text = liveChatInput.value.trim();
+  if (!text) return;
+  if (text.length > 1000) {
+    liveChatError.textContent = "Message is too long (max 1000 characters).";
+    liveChatError.classList.remove("hidden");
+    return;
+  }
+
+  const uid = currentAuthUser.uid;
+  const senderName = (currentAuthUser.displayName || "Customer").slice(0, 100);
+  const senderEmail = (currentAuthUser.email || "").slice(0, 140);
+  const saved = readStorage(CUSTOMER_STORAGE_KEY, null);
+  const senderPhone = (saved && typeof saved.phone === "string" ? saved.phone : "").slice(0, 25);
+  const nextUnreadOwner = Math.min(10000, Number(activeChatThreadData?.unreadForOwner || 0) + 1);
+
+  liveChatSendBtn.disabled = true;
+  try {
+    await setDoc(doc(db, "chats", uid), {
+      customerId: uid,
+      customerName: senderName,
+      customerEmail: senderEmail,
+      customerPhone: senderPhone,
+      lastMessage: text.slice(0, 500),
+      lastSenderRole: "CUSTOMER",
+      unreadForOwner: nextUnreadOwner,
+      unreadForCustomer: 0,
+      updatedAt: serverTimestamp(),
+    });
+    await addDoc(collection(db, "chats", uid, "messages"), {
+      senderId: uid,
+      senderRole: "CUSTOMER",
+      senderName,
+      text,
+      topic: "GENERAL",
+      productName: "",
+      createdAt: serverTimestamp(),
+    });
+    liveChatInput.value = "";
+    showToast("Message sent to Owner App!");
+  } catch (err) {
+    console.error("Live chat send error:", err);
+    if (liveChatError) {
+      liveChatError.textContent = "Could not send message right now. Please try again.";
+      liveChatError.classList.remove("hidden");
+    }
+  } finally {
+    liveChatSendBtn.disabled = false;
+  }
+}
+
+const dockShopBtn = document.getElementById("dockShopBtn");
+const dockPayBtn = document.getElementById("dockPayBtn");
+const allDockItems = [dockShopBtn, dockCartBtn, dockPayBtn, dockAccountBtn].filter(Boolean);
+function setActiveDockItem(activeEl) {
+  allDockItems.forEach((el) => el.classList.toggle("active", el === activeEl));
+}
+if (dockShopBtn) dockShopBtn.addEventListener("click", () => setActiveDockItem(dockShopBtn));
+if (dockPayBtn) dockPayBtn.addEventListener("click", () => setActiveDockItem(dockPayBtn));
+if (dockCartBtn) dockCartBtn.addEventListener("click", () => setActiveDockItem(dockCartBtn));
+
+if (accountHeaderBtn) accountHeaderBtn.addEventListener("click", () => openAccountModal("orders"));
+if (menuAccountBtn) menuAccountBtn.addEventListener("click", () => openAccountModal("orders"));
+if (dockAccountBtn) dockAccountBtn.addEventListener("click", () => {
+  setActiveDockItem(dockAccountBtn);
+  openAccountModal("orders");
+});
+if (dockCenterFab) {
+  dockCenterFab.addEventListener("click", () => {
+    if (currentAuthUser) openAccountModal("chat");
+    else openInquiryModal("GENERAL");
+  });
+}
+if (closeAccountModalBtn) closeAccountModalBtn.addEventListener("click", closeAccountModal);
+if (accountModalEl) {
+  accountModalEl.addEventListener("click", (e) => {
+    if (e.target === accountModalEl) closeAccountModal();
+  });
+}
+if (authGuestChatBtn) {
+  authGuestChatBtn.addEventListener("click", () => {
+    closeAccountModal();
+    openInquiryModal("GENERAL");
+  });
+}
+if (accTabOrders) accTabOrders.addEventListener("click", () => setAccountTab("orders"));
+if (accTabChat) accTabChat.addEventListener("click", () => setAccountTab("chat"));
+if (liveChatSendBtn) liveChatSendBtn.addEventListener("click", sendLiveWebChatMessage);
+if (liveChatInput) {
+  liveChatInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      sendLiveWebChatMessage();
+    }
+  });
+}
+if (googleSignInBtn) {
+  googleSignInBtn.addEventListener("click", async () => {
+    if (!auth) return;
+    if (authError) authError.classList.add("hidden");
+    googleSignInBtn.disabled = true;
+    try {
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(auth, provider);
+      showToast("Signed in to Daata Mobile!");
+    } catch (err) {
+      console.error("Google Sign-In error:", err);
+      const code = err && err.code ? err.code : "";
+      if (authError) {
+        if (code === "auth/unauthorized-domain") {
+          authError.textContent = "Domain not authorized yet. Owner must add daatamobile12-commits.github.io in Firebase Console → Authentication → Authorized domains.";
+        } else if (code === "auth/popup-blocked") {
+          authError.textContent = "Popup was blocked by your browser. Please allow popups and try again.";
+        } else {
+          authError.textContent = "Sign-in was cancelled or unavailable. You can still message us as a guest.";
+        }
+        authError.classList.remove("hidden");
+      }
+    } finally {
+      googleSignInBtn.disabled = false;
+    }
+  });
+}
+if (signOutBtn) {
+  signOutBtn.addEventListener("click", async () => {
+    if (!auth) return;
+    try {
+      await firebaseSignOut(auth);
+      showToast("Signed out.");
+    } catch (err) {
+      console.warn("Sign-out warning:", err);
+    }
+  });
+}
+
+// Connect live to Firestore (public read of active products + create-only website guest orders + optional Google Sign-In)
 try {
   const app = initializeApp(firebaseConfig);
   db = getFirestore(app, DATABASE_ID);
+  auth = getAuth(app);
+  onAuthStateChanged(auth, (user) => updateAccountUi(user));
   const q = query(collection(db, "products"), where("active", "==", true));
 
   onSnapshot(
