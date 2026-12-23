@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut as firebaseSignOut,
   onAuthStateChanged,
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
@@ -21,7 +23,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Default fallback APK link (owner can override live from Android App -> Owner -> Store tab!)
-const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
+const APK_DOWNLOAD_URL = "";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 let DELIVERY_FEE_PKR = 200;
@@ -577,35 +579,53 @@ function setInquiryProductContext(name) {
 }
 
 function openInquiryModal(topic = "GENERAL", productName = "") {
-  if (!inquiryModalEl) return;
-  setMoreMenuOpen(false);
-  modalEl.classList.add("hidden");
-  cartModalEl.classList.add("hidden");
-  orderModalEl.classList.add("hidden");
-  myOrdersModalEl.classList.add("hidden");
-
-  setInquiryTopic(topic);
-  setInquiryProductContext(productName);
-  if (inqError) inqError.classList.add("hidden");
-  if (inquiryFormView) inquiryFormView.classList.remove("hidden");
-  if (inqSuccessView) inqSuccessView.classList.add("hidden");
-
-  const saved = readStorage(CUSTOMER_STORAGE_KEY, null);
-  if (saved) {
-    if (inqName && !inqName.value && saved.name) inqName.value = saved.name;
-    if (inqPhone && !inqPhone.value && saved.phone) inqPhone.value = saved.phone;
-  }
-
-  inquiryModalEl.classList.remove("hidden");
+  openDirectChat(topic, productName, 0);
 }
 
 function closeInquiryModal() {
   if (inquiryModalEl) inquiryModalEl.classList.add("hidden");
 }
 
+let pendingDirectChat = null;
+
+function openDirectChat(topic = "GENERAL", productName = "", productPricePkr = 0) {
+  if (typeof setMoreMenuOpen === "function") setMoreMenuOpen(false);
+  if (modalEl) modalEl.classList.add("hidden");
+  if (cartModalEl) cartModalEl.classList.add("hidden");
+  if (orderModalEl) orderModalEl.classList.add("hidden");
+  if (myOrdersModalEl) myOrdersModalEl.classList.add("hidden");
+  if (inquiryModalEl) inquiryModalEl.classList.add("hidden");
+
+  const cleanProd = String(productName || "").trim();
+  const cleanPrice = Math.round(Number(productPricePkr || 0));
+  const prefillText = cleanProd
+    ? `Hi, I am interested in: ${cleanProd}${cleanPrice > 0 ? ` (${formatPkr(cleanPrice)})` : ""}. Is it available?`
+    : topic === "REPAIR"
+      ? "Hi, I need mobile repair service. Phone model & issue: "
+      : "";
+
+  if (!currentAuthUser || !currentAuthUser.uid) {
+    pendingDirectChat = { topic, productName: cleanProd, productPricePkr: cleanPrice, prefillText };
+    if (typeof openAccountModal === "function") openAccountModal("chat");
+    showToast("Please sign in with Google to chat directly with Owner.");
+    return;
+  }
+
+  pendingDirectChat = null;
+  if (typeof openAccountModal === "function") openAccountModal("chat");
+  if (cleanProd) {
+    sendLiveWebChatMessage(prefillText, "PRODUCT", cleanProd);
+  } else if (prefillText && liveChatInput && !liveChatInput.value.trim()) {
+    liveChatInput.value = prefillText;
+    liveChatInput.focus();
+  } else if (liveChatInput) {
+    liveChatInput.focus();
+  }
+}
+
 document.querySelectorAll("[data-open-inquiry]").forEach((btn) => {
   btn.addEventListener("click", () => {
-    openInquiryModal(btn.dataset.openInquiry || "GENERAL");
+    openDirectChat(btn.dataset.openInquiry || "GENERAL");
   });
 });
 
@@ -628,7 +648,8 @@ if (inquiryModalEl) {
 if (modalInquiryBtn) {
   modalInquiryBtn.addEventListener("click", () => {
     const pName = activeProduct ? String(activeProduct.name || "") : "";
-    openInquiryModal("PRODUCT", pName);
+    const pPrice = activeProduct ? Number(activeProduct.pricePkr || 0) : 0;
+    openDirectChat("PRODUCT", pName, pPrice);
   });
 }
 if (dockCartBtn) {
@@ -2033,7 +2054,18 @@ function updateAccountUi(user) {
       accountModalTitle.textContent = "My Account";
       accountSignedOutView.classList.add("hidden");
       accountSignedInView.classList.remove("hidden");
-      setAccountTab(activeAccountTab);
+      setAccountTab(pendingDirectChat ? "chat" : activeAccountTab);
+    }
+    if (pendingDirectChat) {
+      const pending = pendingDirectChat;
+      pendingDirectChat = null;
+      if (typeof openAccountModal === "function") openAccountModal("chat");
+      if (pending.productName) {
+        sendLiveWebChatMessage(pending.prefillText, "PRODUCT", pending.productName);
+      } else if (pending.prefillText && liveChatInput && !liveChatInput.value.trim()) {
+        liveChatInput.value = pending.prefillText;
+        liveChatInput.focus();
+      }
     }
   } else {
     cleanupAccountListeners();
@@ -2049,10 +2081,11 @@ function updateAccountUi(user) {
   }
 }
 
-async function sendLiveWebChatMessage() {
+async function sendLiveWebChatMessage(overrideText = "", topicOverride = "GENERAL", productNameOverride = "") {
   if (!db || !currentAuthUser || !liveChatInput) return;
   if (liveChatError) liveChatError.classList.add("hidden");
-  const text = liveChatInput.value.trim();
+  const isOverride = typeof overrideText === "string" && overrideText.trim().length > 0;
+  const text = (isOverride ? overrideText : liveChatInput.value).trim();
   if (!text) return;
   if (text.length > 1000) {
     liveChatError.textContent = "Message is too long (max 1000 characters).";
@@ -2066,6 +2099,8 @@ async function sendLiveWebChatMessage() {
   const saved = readStorage(CUSTOMER_STORAGE_KEY, null);
   const senderPhone = (saved && typeof saved.phone === "string" ? saved.phone : "").slice(0, 25);
   const nextUnreadOwner = Math.min(10000, Number(activeChatThreadData?.unreadForOwner || 0) + 1);
+  const validTopic = ["GENERAL", "REPAIR", "PRODUCT", "ORDER"].includes(topicOverride) ? topicOverride : "GENERAL";
+  const cleanProdName = String(productNameOverride || "").slice(0, 140);
 
   liveChatSendBtn.disabled = true;
   try {
@@ -2085,12 +2120,12 @@ async function sendLiveWebChatMessage() {
       senderRole: "CUSTOMER",
       senderName,
       text,
-      topic: "GENERAL",
-      productName: "",
+      topic: validTopic,
+      productName: cleanProdName,
       createdAt: serverTimestamp(),
     });
-    liveChatInput.value = "";
-    showToast("Message sent to Owner App!");
+    if (!isOverride) liveChatInput.value = "";
+    showToast(cleanProdName ? `Sent "${cleanProdName}" to Owner chat!` : "Message sent to Owner App!");
   } catch (err) {
     console.error("Live chat send error:", err);
     if (liveChatError) {
@@ -2120,8 +2155,7 @@ if (dockAccountBtn) dockAccountBtn.addEventListener("click", () => {
 });
 if (dockCenterFab) {
   dockCenterFab.addEventListener("click", () => {
-    if (currentAuthUser) openAccountModal("chat");
-    else openInquiryModal("GENERAL");
+    openDirectChat("REPAIR");
   });
 }
 if (closeAccountModalBtn) closeAccountModalBtn.addEventListener("click", closeAccountModal);
@@ -2131,14 +2165,11 @@ if (accountModalEl) {
   });
 }
 if (authGuestChatBtn) {
-  authGuestChatBtn.addEventListener("click", () => {
-    closeAccountModal();
-    openInquiryModal("GENERAL");
-  });
+  authGuestChatBtn.classList.add("hidden");
 }
 if (accTabOrders) accTabOrders.addEventListener("click", () => setAccountTab("orders"));
 if (accTabChat) accTabChat.addEventListener("click", () => setAccountTab("chat"));
-if (liveChatSendBtn) liveChatSendBtn.addEventListener("click", sendLiveWebChatMessage);
+if (liveChatSendBtn) liveChatSendBtn.addEventListener("click", () => sendLiveWebChatMessage());
 if (liveChatInput) {
   liveChatInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -2159,13 +2190,22 @@ if (googleSignInBtn) {
     } catch (err) {
       console.error("Google Sign-In error:", err);
       const code = err && err.code ? err.code : "";
+      if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
+        try {
+          const provider = new GoogleAuthProvider();
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirErr) {
+          console.error("Redirect Sign-In error:", redirErr);
+        }
+      }
       if (authError) {
         if (code === "auth/unauthorized-domain") {
-          authError.textContent = "Domain not authorized yet. Owner must add daatamobile12-commits.github.io in Firebase Console → Authentication → Authorized domains.";
+          authError.textContent = "Domain not authorized yet. Add daatamobile12-commits.github.io in Firebase Console → Authentication → Settings → Authorized domains.";
         } else if (code === "auth/popup-blocked") {
           authError.textContent = "Popup was blocked by your browser. Please allow popups and try again.";
         } else {
-          authError.textContent = "Sign-in was cancelled or unavailable. You can still message us as a guest.";
+          authError.textContent = "Sign-in was cancelled or unavailable right now. Please try again.";
         }
         authError.classList.remove("hidden");
       }
@@ -2191,6 +2231,7 @@ try {
   const app = initializeApp(firebaseConfig);
   db = getFirestore(app, DATABASE_ID);
   auth = getAuth(app);
+  getRedirectResult(auth).catch((err) => console.warn("Redirect sign-in notice:", err));
   onAuthStateChanged(auth, (user) => updateAccountUi(user));
   const q = query(collection(db, "products"), where("active", "==", true));
 
