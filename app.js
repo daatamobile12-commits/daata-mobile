@@ -13,6 +13,7 @@ import {
   query,
   where,
   onSnapshot,
+  getDoc,
   addDoc,
   setDoc,
   updateDoc,
@@ -20,7 +21,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
 
 // Default fallback APK link (owner can override live from Android App -> Owner -> Store tab!)
-const APK_DOWNLOAD_URL = "https://github.com/daatamobile12-commits/daata-mobile/releases/download/App/app-debug.apk";
+const APK_DOWNLOAD_URL = "";
 const WHATSAPP_PHONE = "923066640005";
 const OWNER_EMAIL = "hussnain.lone786@gmail.com";
 let DELIVERY_FEE_PKR = 200;
@@ -825,7 +826,18 @@ function syncOrdersBadge() {
   menuOrdersBadge.classList.toggle("hidden", n === 0);
 }
 
+function requireWebLogin(actionLabel = "place an order") {
+  if (currentAuthUser && currentAuthUser.uid) return true;
+  if (modalEl) modalEl.classList.add("hidden");
+  if (cartModalEl) cartModalEl.classList.add("hidden");
+  if (orderModalEl) orderModalEl.classList.add("hidden");
+  if (typeof openAccountModal === "function") openAccountModal("orders");
+  showToast(`Please sign in with Google to ${actionLabel}.`);
+  return false;
+}
+
 function addToCart(product, silent = false) {
+  if (!requireWebLogin("add items to cart")) return;
   if (!product || Number(product.stockCount || 0) <= 0) return;
   const maxStock = Math.min(50, Math.max(1, Number(product.stockCount || 1)));
   const existing = cartItems.find((item) => item.productId === product.id);
@@ -1009,6 +1021,7 @@ clearCartBtn.addEventListener("click", () => {
   showToast("Cart cleared.");
 });
 cartCheckoutBtn.addEventListener("click", () => {
+  if (!requireWebLogin("proceed to checkout")) return;
   if (cartItems.length === 0) return;
   cartModalEl.classList.add("hidden");
   openCheckoutModal("CART");
@@ -1281,6 +1294,7 @@ checkoutStepper.querySelectorAll(".step-item").forEach((item) => {
 });
 
 function openCheckoutModal(mode, product = null) {
+  if (!requireWebLogin("place an order")) return;
   checkoutMode = mode;
   if (mode === "DIRECT") {
     if (!product || Number(product.stockCount || 0) <= 0) return;
@@ -1353,6 +1367,7 @@ gpsFillBtn.addEventListener("click", () => {
 
 submitOrderBtn.addEventListener("click", async () => {
   orderError.classList.add("hidden");
+  if (!requireWebLogin("place an order")) return;
   if (!validateStep1()) {
     goToStep(1);
     return;
@@ -1392,7 +1407,7 @@ submitOrderBtn.addEventListener("click", async () => {
   submitOrderBtn.textContent = "Placing Order...";
 
   const orderPayload = {
-    customerId: currentAuthUser ? currentAuthUser.uid : "web_guest",
+    customerId: currentAuthUser.uid,
     customerName: name.slice(0, 100),
     customerPhone: phone.slice(0, 25),
     deliveryAddress: address.slice(0, 350),
@@ -1949,6 +1964,37 @@ function attachAccountListeners(user) {
   );
 }
 
+async function recordWebUserLogin(user) {
+  if (!db || !user || !user.uid) return;
+  try {
+    const ref = doc(db, "users", user.uid);
+    const snap = await getDoc(ref);
+    const displayName = String(user.displayName || "Customer").trim().slice(0, 100) || "Customer";
+    const email = String(user.email || "").trim().slice(0, 160);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        displayName,
+        email,
+        source: "WEBSITE",
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        userId: user.uid,
+        displayName,
+        email,
+        phone: "",
+        address: "",
+        source: "WEBSITE",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.warn("Web user login tracking warning:", err);
+  }
+}
+
 function updateAccountUi(user) {
   currentAuthUser = user || null;
   if (user) {
@@ -1981,6 +2027,7 @@ function updateAccountUi(user) {
     if (menuAccountSub) menuAccountSub.textContent = "Live Orders & Owner Chat";
     if (custName && !custName.value) custName.value = displayName;
     if (custEmail && !custEmail.value && email) custEmail.value = email;
+    recordWebUserLogin(user);
     attachAccountListeners(user);
     if (accountModalEl && !accountModalEl.classList.contains("hidden")) {
       accountModalTitle.textContent = "My Account";
@@ -2139,7 +2186,7 @@ if (signOutBtn) {
   });
 }
 
-// Connect live to Firestore (public read of active products + create-only website guest orders + optional Google Sign-In)
+// Connect live to Firestore (public read of active products + Google-verified orders & live chat)
 try {
   const app = initializeApp(firebaseConfig);
   db = getFirestore(app, DATABASE_ID);
